@@ -440,17 +440,32 @@ const MPP = (() => {
   function isDefaultHost(host) { return isMgtv(host) || host === 'pan.baidu.com'; }
   // ─── 面板轻提示（导入 / 删除 / 导出等面板操作反馈）──
   let panelToastTimer = null;
-  function panelToast(msg) {
+  function panelToast(msg, opts) {
     let t = document.getElementById('mpp-toast');
     if (!t) {
       t = document.createElement('div');
       t.id = 'mpp-toast';
       document.body.appendChild(t);
     }
+    // 单条 Toast：同一个节点复用，新的提示直接替换旧的（不叠罗汉）
     t.textContent = msg;
+    // 可选动作（目前用于「删除撤销」）
+    if (opts && opts.action && opts.action.label) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'toast-act';
+      b.textContent = opts.action.label;
+      b.addEventListener('click', ev => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        try { opts.action.fn && opts.action.fn(); } catch (e) { }
+        t.classList.remove('show');
+      });
+      t.appendChild(b);
+    }
     t.classList.add('show');
     clearTimeout(panelToastTimer);
-    panelToastTimer = setTimeout(() => t.classList.remove('show'), 2400);
+    panelToastTimer = setTimeout(() => t.classList.remove('show'), opts && opts.action ? 5000 : 2400);
   }
   // ─── 标题圆点：点一下在网页里撒芒果（2 秒，全屏覆盖页面）───────
   let lastRecCount = null;   // 上次记录数（新记录时圆点脉冲）
@@ -711,6 +726,14 @@ const MPP = (() => {
     els.histClear = $(cfg.histClear);
     els.histSort = $('#hist-sort');
     bindBrandEgg();
+    // 历史索引 / 导入明细变化时自动刷新（不再靠固定轮询去发现）
+    try {
+      chrome.storage.onChanged.addListener((ch, area) => {
+        if (area !== 'local') return;
+        if (!ch || (!ch.mpp_history && !ch.mpp_imported && !ch.mpp_hist_gone)) return;
+        if (els.historyMenu && !els.historyMenu.hidden) loadHistory();
+      });
+    } catch (e) { }
     els.histSortDir = $('#hist-sort-dir');
     els.histSelInfo = $('#hist-sel');
     els.togRecHigh = $('#tog-rec-high');
@@ -1803,12 +1826,32 @@ const MPP = (() => {
     };
     const n = selObj.inOut.length + selObj.marks.length;
     if (!n) return;
-    const ok = await confirmDlg('确认删除选中的 ' + n + ' 条记录？此操作不可恢复。', '删除', { danger: true });
+    const ok = await confirmDlg('确认删除选中的 ' + n + ' 条记录？（删除后 5 秒内可撤销）', '删除', { danger: true });
     if (!ok) return;
+    // 先把要删的记录留一份：撤销时原样导回去（时间码 / 备注 / 颜色都在）
+    const backup = {
+      marks: selObj.marks.map(i => logs.marks[i]).filter(Boolean).map(m => ({ tc: m.tc, time: m.time, color: m.color, note: m.note })),
+      inOut: selObj.inOut.map(i => logs.inOut[i]).filter(Boolean).map(u => ({
+        inTC: u.inTC, outTC: u.outTC, inTime: u.inTime, outTime: u.outTime, dur: u.dur, note: u.note
+      }))
+    };
     try { await execInPage(fnRemove, [selObj]); } catch (e) { }
     sel.io.clear();
     sel.mk.clear();
     await load(true);
+    if (backup.marks.length + backup.inOut.length > 0) {
+      panelToast('已删除 ' + n + ' 条记录', {
+        action: {
+          label: '撤销',
+          fn: () => {
+            execInPage(fnImportLogs, [backup.marks, backup.inOut]).then(added => {
+              panelToast(added ? '已恢复 ' + added + ' 条记录' : '恢复失败：记录可能已存在');
+              load(true);
+            }).catch(() => panelToast('恢复失败'));
+          }
+        }
+      });
+    }
     // 历史菜单打开时同步刷新，避免删除后列表残留
     if (els.historyMenu && !els.historyMenu.hidden) loadHistory();
   }
