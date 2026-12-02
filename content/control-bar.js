@@ -1005,33 +1005,50 @@
   // 逐帧进退：原来每按一次就 `currentTime += 1/FPS` —— 站点播放器每次 seek 都要重新定位解码，
   // 连按时又会排队好多个 seek，表现为「按了没反应 / 卡一下才动」。
   // 现在：首按暂停（逐帧本来就该停在画面上）、按帧号对齐、连按在 80ms 内合并成一次 seek。
-  let stepTarget = null, stepTimer = null, stepCount = 0;
+  // 逐帧：按「帧号」推进，并 seek 到该帧的**中点**。
+  // 坑：seek 到帧起点 (k/F) 时，站点播放器常常渲染的是「上一帧」（帧边界归属），
+  // 表现为「向前按没反应、向后按一次退两帧」。帧中点 (k+0.5)/F 不会踩边界，进退都准。
+  let stepIdx = null, stepIdxT = null, stepTimer = null, stepCount = 0;
   function stepFrame(dir) {
     if (!video) return;
     const F = FPS > 0 ? FPS : 25;
     if (!video.paused) { try { video.pause(); } catch (e) { } }
-    // dispTime() 在读不到渲染帧时可能给出 NaN（刚暂停 / 首帧未上报）——退回播放头时间，别把 seek 打到 0
+    // 当前显示帧的帧号：dispTime() 拿不到时退回播放头
     const d = dispTime();
     const from = (isFinite(d) && d >= 0) ? d : (isFinite(video.currentTime) ? video.currentTime : 0);
-    const base = (stepTarget != null) ? stepTarget
-      : Math.floor((from + 1e-3) * F) / F;          // 对齐到当前帧的帧起点
-    let t = base + dir / F;
-    if (!isFinite(t)) return;
-    const lo = getSeekableStart();
-    const hi = (isFinite(video.duration) && video.duration > 0) ? Math.max(lo, video.duration - 1 / F) : Infinity;
-    t = Math.max(lo, Math.min(hi, t));
-    stepTarget = t;
-    stepCount += dir;
+    const curIdx = (stepIdx != null) ? stepIdx : Math.floor((from + 1e-3) * F);
+    const maxIdx = (isFinite(video.duration) && video.duration > 0)
+      ? Math.max(0, Math.ceil(video.duration * F) - 1) : Infinity;
+    const idx = Math.max(0, Math.min(maxIdx, curIdx + dir));
+    stepIdx = idx;
+    stepCount += (idx - curIdx);
+    // 停止连按 500ms 后丢掉帧号缓存，下次从「实际显示帧」重新读（用户可能拖过进度条）
+    clearTimeout(stepIdxT);
+    stepIdxT = setTimeout(() => { stepIdx = null; }, 500);
     // 连按合并：停顿 80ms 才真正 seek，避免站点播放器被一串 seek 拖住
     clearTimeout(stepTimer);
     stepTimer = setTimeout(() => {
       stepTimer = null;
-      const target = stepTarget;
+      const target = (stepIdx + 0.5) / F;   // 帧中点
       const frames = stepCount;
-      stepTarget = null; stepCount = 0;
-      if (!video || target == null) return;
-      try { video.currentTime = target; } catch (e) { }
+      stepCount = 0;
+      if (!video || stepIdx == null) return;
+      const want = stepIdx;
+      try { video.currentTime = Math.max(getSeekableStart(), Math.min(video.duration || Infinity, target)); } catch (e) { }
       showStepHint(frames);
+      // 兜底校验：有的站点播放器会把 seek 再吸附走 1~2 帧（就是「只能退不能进」的元凶之一）。
+      // 等它渲染完，读一次实际显示帧号；不对就按差值补一次（只补一次，避免来回抖）。
+      const checkAt = performance.now();
+      setTimeout(() => {
+        if (!video || stepIdx == null || stepIdx !== want) return;   // 期间又按过键 → 交给下一轮
+        const d2 = dispTime();
+        if (!isFinite(d2) || d2 < 0) return;
+        const got = Math.floor((d2 + 1e-3) * F);
+        const diff = want - got;
+        if (!diff || Math.abs(diff) > 2) return;
+        const fix = target + diff / F;
+        try { video.currentTime = Math.max(getSeekableStart(), Math.min(video.duration || Infinity, fix)); } catch (e) { }
+      }, 220);
     }, 80);
   }
   // 轻量反馈：不再每次重建 Toast（那是 DOM 抖动 + 布局计算），只闪一下时间码并显示「±N 帧」
