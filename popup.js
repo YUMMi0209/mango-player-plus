@@ -64,3 +64,5 @@ $('#tabs').addEventListener('click', e => {
 // ─── 启动 ───────────────────────────────────
 setTab(localStorage.getItem(TAB_KEY) === 'io' ? 'io' : 'mk');
 MPP.load(true);
+// 弹窗打开期间也保持同步（不可见时跳过）
+setInterval(() => { if (!document.hidden) MPP.load(false); }, 1000);

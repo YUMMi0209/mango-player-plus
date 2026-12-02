@@ -448,6 +448,50 @@ const MPP = (() => {
     clearTimeout(panelToastTimer);
     panelToastTimer = setTimeout(() => t.classList.remove('show'), 2400);
   }
+  // ─── 标题圆点的小玩法 ─────────────────────────
+  // 1) 有新记录时脉冲一下（不打扰，只是「我记下了」的反馈）
+  // 2) 悬停显示当前记录数
+  // 3) 点击在「舒展 / 紧凑」之间切换（记在本机，两个面板共用）
+  const DENSITY_KEY = 'mpp_row_density';
+  let lastRecCount = null;
+  function applyDensity() {
+    let v = 'comfortable';
+    try { v = localStorage.getItem(DENSITY_KEY) === 'compact' ? 'compact' : 'comfortable'; } catch (e) { }
+    document.body.dataset.density = v;
+    return v;
+  }
+  function bindBrandDot() {
+    applyDensity();
+    document.querySelectorAll('.brand').forEach(b => {
+      b.style.cursor = 'pointer';
+      b.setAttribute('role', 'button');
+      b.setAttribute('tabindex', '0');
+      const toggle = () => {
+        const next = (document.body.dataset.density === 'compact') ? 'comfortable' : 'compact';
+        try { localStorage.setItem(DENSITY_KEY, next); } catch (e) { }
+        applyDensity();
+        panelToast(next === 'compact' ? '列表：紧凑' : '列表：舒展');
+      };
+      b.addEventListener('click', e => { e.preventDefault(); toggle(); });
+      b.addEventListener('keydown', e => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); }
+      });
+    });
+  }
+  function brandBump() {
+    document.querySelectorAll('.brand').forEach(b => {
+      b.classList.remove('bump');
+      void b.offsetWidth;   // 重启动画
+      b.classList.add('bump');
+      setTimeout(() => b.classList.remove('bump'), 700);
+    });
+  }
+  function refreshBrandTip(count) {
+    document.querySelectorAll('.brand').forEach(b => {
+      b.title = '点击切换 舒展 / 紧凑 · 当前 ' + count + ' 条记录';
+    });
+  }
+
   function getSettings() {
     return chrome.storage.local.get(SETTINGS_KEY).then(s =>
       Object.assign({ enabled: true, activeHosts: [], theme: 'dark', logEnabled: true, barEnabled: true, noteFileName: true }, s[SETTINGS_KEY] || {}));
@@ -678,6 +722,7 @@ const MPP = (() => {
     els.histExport = $(cfg.histExport);
     els.histClear = $(cfg.histClear);
     els.histSort = $('#hist-sort');
+    bindBrandDot();
     els.histSortDir = $('#hist-sort-dir');
     els.histSelInfo = $('#hist-sel');
     els.togRecHigh = $('#tog-rec-high');
@@ -873,6 +918,11 @@ const MPP = (() => {
     if (!force && document.querySelector('.pg-title-edit')) return true;
     if (!force && document.querySelector('.tc-edit')) return true;
     lastSig = sig;
+    // 圆点小玩法：记录数变化时脉冲一下（首次加载不算）
+    const recCount = (res.logs && res.logs.marks ? res.logs.marks.length : 0) + (res.logs && res.logs.inOut ? res.logs.inOut.length : 0);
+    if (lastRecCount !== null && recCount !== lastRecCount) brandBump();
+    lastRecCount = recCount;
+    refreshBrandTip(recCount);
     // 数据变化时按记录指纹保留仍存在的选中项，避免轮询刷新打断勾选
     const prev = logs;
     logs = res.logs || { inOut: [], marks: [] };

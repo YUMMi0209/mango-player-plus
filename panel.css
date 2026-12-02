@@ -83,7 +83,18 @@ header::after{content:"";position:absolute;left:14px;right:14px;bottom:0;height:
 .pg-sidebar #wrap{padding-top:12px!important}
 .brand-wrap{min-width:0;flex:1;display:flex;flex-direction:column;gap:3px}
 .brand{display:inline-flex;align-items:center;gap:7px;font-weight:700;font-size:16px;letter-spacing:.2px;white-space:nowrap;line-height:1.2}
-.brand::before{content:"";width:8px;height:8px;border-radius:50%;flex-shrink:0;background:var(--orange);box-shadow:0 0 0 3px var(--orange-dk)}
+/* 标题圆点：空闲时轻微呼吸；有新记录时脉冲一下；点击切换到「紧凑 / 舒展」 */
+.brand::before{content:"";width:8px;height:8px;border-radius:50%;flex-shrink:0;background:var(--orange);box-shadow:0 0 0 3px var(--orange-dk);
+  animation:brandBreath 3.6s var(--ease) infinite;transition:transform .18s var(--ease),box-shadow .18s}
+.brand:hover::before{transform:scale(1.25)}
+.brand.bump::before{animation:brandBump .6s var(--ease)}
+@keyframes brandBreath{0%,100%{opacity:.75;box-shadow:0 0 0 3px var(--orange-dk)}50%{opacity:1;box-shadow:0 0 0 5px var(--orange-dk)}}
+@keyframes brandBump{0%{transform:scale(1)}35%{transform:scale(2.1);box-shadow:0 0 0 6px var(--orange-dk)}100%{transform:scale(1)}}
+@media (prefers-reduced-motion:reduce){.brand::before{animation:none}}
+/* 紧凑 / 舒展：点击标题圆点切换（记在本机） */
+body[data-density="compact"] .row{padding:5px 8px;min-height:36px}
+body[data-density="compact"] .note-text{font-size:11.5px;line-height:17px}
+body[data-density="compact"] .note-line{margin-top:1px}
 .brand .accent{color:var(--orange)}
 /* 当前视频标题：一行小字，点击可改名 */
 .page-title{display:block;font-size:11px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:calc(100% - 13px);width:fit-content;line-height:18px;height:20px;cursor:text;border:1px solid transparent;border-radius:var(--r-sm);padding:0 5px;margin-left:12px;transition:color .15s,background .15s,border-color .15s}
@@ -162,7 +173,7 @@ header:has(#settings-menu:not([hidden])) #btn-settings svg{transform:rotate(45de
 .hist-sort:hover{background-color:var(--row-h)}
 .hist-sort:focus-visible{outline:2px solid var(--orange);outline-offset:2px}
 .hist-list{overflow-y:auto;max-height:min(52vh,340px);display:flex;flex-direction:column;padding:0 6px 4px;scrollbar-width:thin}
-.hist-item{display:flex;align-items:center;gap:10px;padding:5px 8px;border-bottom:1px solid var(--row-brd);background:transparent;min-width:0;min-height:var(--row-hgt);cursor:pointer;transition:background .12s}
+.hist-item{display:flex;align-items:center;gap:8px;padding:2px 8px;border-bottom:1px solid var(--row-brd);background:transparent;min-width:0;min-height:36px;cursor:pointer;transition:background .12s}
 .hist-item:last-child{border-bottom:none}
 .hist-item:hover{background:var(--row);border-radius:var(--r-md)}
 .hist-item.sel{background:var(--orange-dk);border-radius:var(--r-md)}
@@ -359,10 +370,10 @@ header:has(#settings-menu:not([hidden])) #btn-settings svg{transform:rotate(45de
 /* 注意：列表约每秒整表重建一次，行上不能挂入场动画（会闪） */
 .list{overflow-anchor:none}
 .list.cards{display:flex;flex-direction:column;padding:4px 6px}
-.row{display:flex;align-items:center;gap:2px 8px;flex-wrap:wrap;padding:5px 8px;border-bottom:1px solid var(--row-brd);cursor:pointer;width:100%;min-width:0;min-height:var(--row-hgt);transition:background .12s var(--ease)}
+.row{display:flex;align-items:center;gap:4px 8px;flex-wrap:wrap;padding:9px 10px;border-bottom:1px solid var(--row-brd);cursor:pointer;width:100%;min-width:0;min-height:var(--row-hgt);transition:background .12s var(--ease)}
 .row:hover{background:var(--row)}
 .row:active{background:var(--row-h)}
-.list.cards .row{border:0;border-bottom:1px solid var(--row-brd);padding:5px 8px;min-width:0}
+.list.cards .row{border:0;border-bottom:1px solid var(--row-brd);padding:5px 8px;min-width:0;flex:0 0 auto}
 .list.cards .row:last-child{border-bottom:none}
 .row:hover{background:var(--row);border-radius:var(--r-md)}
 .row.sel{background:var(--orange-dk);border-radius:var(--r-md)}
@@ -418,13 +429,13 @@ header:has(#settings-menu:not([hidden])) #btn-settings svg{transform:rotate(45de
 .mc-dot.on{background:var(--dc,#999);opacity:1;box-shadow:0 0 0 2px var(--card),0 0 0 3.5px var(--dc,#999);transform:scale(.85)}
 
 /* 备注 */
-.note-line{flex-basis:100%;display:flex;align-items:flex-start;gap:6px;margin:0 0 0 25px;min-width:0}
-.note-text{margin:0;font-size:11.5px;font-weight:400;letter-spacing:normal;color:var(--muted);white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;cursor:text;padding:1px 7px;border:1px solid transparent;border-radius:var(--r-sm);min-width:0;max-width:100%;line-height:18px;display:block;text-align:left;flex:1;transition:background .12s,border-color .12s}
+.note-line{flex-basis:100%;display:flex;align-items:flex-start;gap:6px;margin:3px 0 0 25px;min-width:0}
+.note-text{margin:0;font-size:12px;font-weight:400;letter-spacing:normal;color:var(--muted);white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;cursor:text;padding:2px 8px;border:1px solid transparent;border-radius:var(--r-sm);min-width:0;max-width:100%;line-height:19px;display:block;text-align:left;flex:1;transition:background .12s,border-color .12s}
 .note-text:hover{border-color:var(--card-brd);background:var(--card)}
 .note-text.empty{color:var(--faint);font-style:normal}
 
 /* 编辑态与展示态的字体 / 行高 / 内边距 / 边框宽度完全一致：进入和退出编辑时文字不位移 */
-.note-edit{display:block;margin:0;width:100%;min-height:0;resize:none;overflow:hidden;background:var(--card);border:1px solid var(--orange);border-radius:var(--r-sm);color:var(--text);font:inherit;font-size:11.5px;font-weight:400;letter-spacing:normal;line-height:18px;padding:1px 7px;outline:none;flex:1;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;box-shadow:0 0 0 3px var(--orange-dk)}
+.note-edit{display:block;margin:0;width:100%;min-height:0;resize:none;overflow:hidden;background:var(--card);border:1px solid var(--orange);border-radius:var(--r-sm);color:var(--text);font:inherit;font-size:12px;font-weight:400;letter-spacing:normal;line-height:19px;padding:2px 8px;outline:none;flex:1;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;box-shadow:0 0 0 3px var(--orange-dk)}
 .note-text mark.hl{background:rgba(255,95,0,.28);color:var(--text);border-radius:3px;padding:0 1px}
 
 /* ─── 空状态 / 错误 ────────────────────────── */

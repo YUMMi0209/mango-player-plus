@@ -341,10 +341,11 @@
 .mgp-side-btn .mgp-icon{display:block;margin:0}
 .mgp-icon{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
 #mgp-step-hint{
-  position:absolute;top:52px;left:50%;transform:translateX(-50%) translateY(-4px);
+  position:absolute;left:50%;top:52px;
+  transform:translateX(-50%) translateY(-4px);
   padding:2px 8px;border-radius:999px;background:rgba(255,95,0,.92);color:#fff;
   font:600 11px/1.6 "JetBrains Mono","Cascadia Code",Consolas,monospace;
-  opacity:0;pointer-events:none;transition:opacity .15s,transform .15s;z-index:2147483647;
+  opacity:0;pointer-events:none;transition:opacity .15s,transform .15s;z-index:2147483647;white-space:nowrap;
 }
 #mgp-step-hint.on{opacity:1;transform:translateX(-50%) translateY(0)}
 #mgp-tc.tc-step{box-shadow:0 0 0 2px rgba(255,95,0,.85)}
@@ -1002,56 +1003,54 @@
   // 时间码基准 = 「当前正在渲染的那一帧的视频时间」= 上屏帧 mediaTime + 实测滞后 − 首帧 PTS 偏移。
   // 早先版本按墙上时钟连续外推，会算出不存在的中间值（站点卡顿/高倍速下更偏）；
   // 现在只用「真实上屏帧 + 实测滞后」，并由截图时的指纹校准持续修正。
-  // 逐帧进退：原来每按一次就 `currentTime += 1/FPS` —— 站点播放器每次 seek 都要重新定位解码，
-  // 连按时又会排队好多个 seek，表现为「按了没反应 / 卡一下才动」。
-  // 现在：首按暂停（逐帧本来就该停在画面上）、按帧号对齐、连按在 80ms 内合并成一次 seek。
-  // 逐帧：按「帧号」推进，并 seek 到该帧的**中点**。
-  // 坑：seek 到帧起点 (k/F) 时，站点播放器常常渲染的是「上一帧」（帧边界归属），
-  // 表现为「向前按没反应、向后按一次退两帧」。帧中点 (k+0.5)/F 不会踩边界，进退都准。
-  let stepIdx = null, stepIdxT = null, stepTimer = null, stepCount = 0;
+  // 逐帧：以「基准帧号 + 意图累加」推进，seek 到帧中点；每轮结束后按**真实渲染帧**校准基准，
+  // 避免帧号缓存越走越偏（表现为「偶尔按了不动」「走一段后彻底失效」）。
+  let stepBase = null, stepIntent = 0, stepTimer = null, stepSettle = null, stepLastDir = 1;
+  // 真实显示帧的帧号：优先用 rVFC 报上来的 mediaTime（那是屏幕上那一帧）
+  function frameIdxNow() {
+    const F = FPS > 0 ? FPS : 25;
+    const f = lastFrameInfo;
+    let t = (f && f.mediaTime != null) ? f.mediaTime : dispTime();
+    if (!isFinite(t) || t < 0) t = isFinite(video && video.currentTime) ? video.currentTime : 0;
+    return Math.max(0, Math.floor((t + 1e-3) * F));
+  }
   function stepFrame(dir) {
     if (!video) return;
     const F = FPS > 0 ? FPS : 25;
     if (!video.paused) { try { video.pause(); } catch (e) { } }
-    // 当前显示帧的帧号：dispTime() 拿不到时退回播放头
-    const d = dispTime();
-    const from = (isFinite(d) && d >= 0) ? d : (isFinite(video.currentTime) ? video.currentTime : 0);
-    const curIdx = (stepIdx != null) ? stepIdx : Math.floor((from + 1e-3) * F);
+    if (stepBase == null) stepBase = frameIdxNow();
+    stepLastDir = dir;
+    stepIntent += dir;
+    // 连按合并：停顿 70ms 再真正 seek
+    clearTimeout(stepTimer);
+    stepTimer = setTimeout(() => { stepTimer = null; applyStep(); }, 70);
+  }
+  function applyStep() {
+    if (!video || stepBase == null || !stepIntent) return;
+    const F = FPS > 0 ? FPS : 25;
+    const lo = getSeekableStart();
     const maxIdx = (isFinite(video.duration) && video.duration > 0)
       ? Math.max(0, Math.ceil(video.duration * F) - 1) : Infinity;
-    let idx = Math.max(0, Math.min(maxIdx, curIdx + dir));
-    if (idx === curIdx) idx = Math.max(0, Math.min(maxIdx, curIdx + dir * 2));   // 贴边时至少挪一帧
-    stepIdx = idx;
-    stepCount += (idx - curIdx);
-    // 停止连按 500ms 后丢掉帧号缓存，下次从「实际显示帧」重新读（用户可能拖过进度条）
-    clearTimeout(stepIdxT);
-    stepIdxT = setTimeout(() => { stepIdx = null; }, 500);
-    // 连按合并：停顿 80ms 才真正 seek，避免站点播放器被一串 seek 拖住
-    clearTimeout(stepTimer);
-    stepTimer = setTimeout(() => {
-      stepTimer = null;
-      const target = (stepIdx + 0.5) / F;   // 帧中点
-      const frames = stepCount;
-      stepCount = 0;
-      if (!video || stepIdx == null) return;
-      const want = stepIdx;
-      const prevIdx = Math.floor((dispTime() + 1e-3) * F);
-      try { video.currentTime = Math.max(getSeekableStart(), Math.min(video.duration || Infinity, target)); } catch (e) { }
-      showStepHint(frames);
-      // 只在「画面完全没动」时补一次（真正的吸附）；正常差一帧不补 ——
-      // 后退时再补一次 seek 会有一次可见的二次解码，就是用户看到的「抽一下」。
-      setTimeout(() => {
-        if (!video || stepIdx == null || stepIdx !== want) return;   // 期间又按过键 → 交给下一轮
-        const d2 = dispTime();
-        if (!isFinite(d2) || d2 < 0) return;
-        const got = Math.floor((d2 + 1e-3) * F);
-        if (got !== prevIdx) return;            // 画面已经动过 → 不再补
-        if (got === want) return;
-        // 没动：多半是贴边或被吸附，再推 -> 前进/后退各多给半帧
-        const fix = (want + (dir > 0 ? 0.75 : 0.25)) / F;
-        try { video.currentTime = Math.max(getSeekableStart(), Math.min(video.duration || Infinity, fix)); } catch (e) { }
-      }, 260);
-    }, 80);
+    const want = Math.max(0, Math.min(maxIdx, stepBase + stepIntent));
+    const frames = stepIntent;
+    const target = (want + 0.5) / F;   // 帧中点，不踩帧边界
+    try { video.currentTime = Math.max(lo, Math.min(video.duration || Infinity, target)); } catch (e) { }
+    showStepHint(frames);
+    // 等画面稳定后校准基准：真实在那一帧 → 记下来；原地没动 → 按方向补半帧（只补一次）
+    clearTimeout(stepSettle);
+    stepSettle = setTimeout(() => {
+      stepSettle = null;
+      if (!video) return;
+      const got = frameIdxNow();
+      if (got === want) { stepBase = got; stepIntent = 0; return; }
+      if (got === stepBase) {
+        // 原地没动（被播放器吸附）：按方向多给半帧再试一次，只补一次
+        const fix = (want + (stepLastDir > 0 ? 0.5 : -0.5) + 0.5) / F;
+        try { video.currentTime = Math.max(lo, Math.min(video.duration || Infinity, fix)); } catch (e) { }
+      }
+      stepBase = (got === stepBase) ? want : got;   // 补帧后先按目标记，下一轮用真实帧校准
+      stepIntent = 0;
+    }, 240);
   }
   // 轻量反馈：不再每次重建 Toast（那是 DOM 抖动 + 布局计算），只闪一下时间码并显示「±N 帧」
   let stepHintEl = null, stepHintT = null;
@@ -1067,9 +1066,18 @@
       stepHintEl = document.createElement('div');
       stepHintEl.id = 'mgp-step-hint';
       stepHintEl.setAttribute('aria-live', 'polite');
-      if (shadow) { try { shadow.appendChild(stepHintEl); } catch (e) { } }
+      // 挂进控制条内部：位置按「时间码当前所在位置」算，时间码下移（回避）时提示跟着走
+      const bar = qs('#mgp-bar');
+      if (bar) { try { bar.appendChild(stepHintEl); } catch (e) { } }
+      else if (shadow) { try { shadow.appendChild(stepHintEl); } catch (e) { } }
     }
     if (!stepHintEl) return;
+    // 跟随时间码：用 offsetLeft/Top（同一 shadow 内，不受 transform 影响）
+    const tcn = qs('#mgp-tc');
+    if (tcn && stepHintEl.parentElement === tcn.parentElement) {
+      stepHintEl.style.left = (tcn.offsetLeft + tcn.offsetWidth / 2) + 'px';
+      stepHintEl.style.top = (tcn.offsetTop + tcn.offsetHeight + 6) + 'px';
+    }
     stepHintEl.textContent = (frames > 0 ? '+' : '') + frames + ' 帧';
     stepHintEl.classList.add('on');
     clearTimeout(stepHintEl.__t);
@@ -3417,6 +3425,8 @@
   let annStroke = null;          // 正在画的笔画 {color, w, pts:[{x,y}]}
   let annFitHandler = null;      // 窗口 resize 时重新适配标注窗口
   let annSel = -1;               // 当前选中的标注下标（-1 = 未选中）
+  let annMove = null;            // 拖动移动中的标注：{ idx, from, orig, moved }
+  let annEditingIdx = -1;        // 正在改文字内容的标注下标（-1 = 新建文字）
   let annWasPlaying = false;     // 打开标注窗口前视频是否在播（关闭时恢复）
   let annFileName = '';
   let annShowTC = false;   // 是否在截图右上角嵌入当前画面时间码（设置记忆，默认关）
@@ -3680,6 +3690,17 @@
     ctx.restore();
   }
 
+  // 拖动移动：克隆一份原始几何，按指针位移整体平移（文字 / 框 / 笔画都适用）
+  function annClone(a) { return JSON.parse(JSON.stringify(a)); }
+  function annShiftTo(a, orig, dx, dy) {
+    if (!a || !orig) return;
+    if (a.type === 'stroke') {
+      a.pts = (orig.pts || []).map(pt => ({ x: pt.x + dx, y: pt.y + dy }));
+      return;
+    }
+    a.x = orig.x + dx;
+    a.y = orig.y + dy;
+  }
   // 标注的包围盒（图像坐标）：用于命中测试与选中框
   function annBounds(a) {
     if (!a) return null;
@@ -3853,23 +3874,37 @@
     annPendingText = null;
     annTextInput.hidden = true;
     if (annCanvas) annCanvas.style.cursor = '';
+    if (annEditingIdx >= 0 && annAnnots[annEditingIdx]) {
+      // 改已有文字：只换内容，位置 / 字号 / 颜色保持
+      const a = annAnnots[annEditingIdx];
+      if (t) { a.text = t; }
+      else { annAnnots.splice(annEditingIdx, 1); annSel = -1; }
+      annEditingIdx = -1;
+      annRedraw();
+      return;
+    }
     if (t) annAnnots.push({ type: 'text', x: p.x, y: p.y, text: t, fs: p.fs, color: p.color || annColor });
     annRedraw();
   }
   function annCancelText() {
     annPendingText = null;
+    annEditingIdx = -1;
     if (annTextInput) annTextInput.hidden = true;
     if (annCanvas) annCanvas.style.cursor = '';
     annRedraw();
   }
   // 开始编辑一段新文本（点击空白处触发）
-  function annStartText(p) {
+  function annStartText(p, editIdx) {
     const inp = annTextInput;
     if (!inp || !annCanvas) return;
-    annPendingText = { x: p.x, y: p.y, fs: annTextFontSize(), txt: '', color: annColor };
-    inp.value = '';
+    const cur = (editIdx != null && editIdx >= 0) ? annAnnots[editIdx] : null;
+    annEditingIdx = cur ? editIdx : -1;
+    annPendingText = cur
+      ? { x: cur.x, y: cur.y, fs: cur.fs, txt: cur.text || '', color: cur.color || annColor }
+      : { x: p.x, y: p.y, fs: annTextFontSize(), txt: '', color: annColor };
+    inp.value = cur ? (cur.text || '') : '';
     inp.style.fontSize = Math.max(13, Math.round(annPendingText.fs * annScale * 0.62)) + 'px';
-    annPlaceTextInput(p.x, p.y);
+    annPlaceTextInput(annPendingText.x, annPendingText.y);
     inp.hidden = false;
     annCanvas.style.cursor = 'text';
     inp.focus();
@@ -4132,6 +4167,15 @@
       // 正在编辑文本：这一下只负责「完成当前输入」，不再新建文本框 / 画框 / 笔画
       if (annPendingText) { annCommitText(); return; }
       const p = annPos(e);
+      // 命中已有标注：选中它，并进入「拖动移动」准备（单击不动 = 只选中）
+      const hitMove = annHitTest(p);
+      if (hitMove >= 0) {
+        annSel = hitMove;
+        annMove = { idx: hitMove, from: p, orig: annClone(annAnnots[hitMove]), moved: false };
+        try { canvas.setPointerCapture(e.pointerId); } catch (err) { }
+        annRedraw();
+        return;
+      }
       // 画笔模式：按下开始一条自由笔画；若整段位移很小则视为「单击」→ 加字
       if (annTool === 'pen') {
         annSel = -1;
@@ -4147,6 +4191,17 @@
       try { canvas.setPointerCapture(e.pointerId); } catch (err) { }
     });
     canvas.addEventListener('pointermove', e => {
+      if (annMove) {
+        const p0 = annPos(e);
+        const dx = p0.x - annMove.from.x;
+        const dy = p0.y - annMove.from.y;
+        if (!annMove.moved && (Math.abs(dx) > 1 || Math.abs(dy) > 1)) annMove.moved = true;
+        if (annMove.moved) {
+          annShiftTo(annAnnots[annMove.idx], annMove.orig, dx, dy);
+          annRedraw();
+        }
+        return;
+      }
       if (annStroke) {
         const sp = annPos(e);
         const pts = annStroke.pts;
@@ -4167,6 +4222,16 @@
       annRedraw();
     });
     canvas.addEventListener('pointerup', e => {
+      if (annMove) {
+        const mv = annMove;
+        annMove = null;
+        try { canvas.releasePointerCapture(e.pointerId); } catch (err) { }
+        if (mv.moved) {
+          try { mgpToast('已移动标注 · 双击文字可改内容', true); } catch (err) { }
+        }
+        annRedraw();
+        return;
+      }
       if (annStroke) {
         const sp = annStroke;
         annStroke = null;
@@ -4180,7 +4245,7 @@
           if (hit >= 0) {
             annSel = hit;
             annRedraw();
-            try { mgpToast('已选中标注 · Backspace 删除', true); } catch (e) { }
+            try { mgpToast('已选中 · 拖动移动 · 双击文字改内容 · Backspace 删除', true); } catch (e) { }
             return;
           }
           annSel = -1;
@@ -4214,7 +4279,7 @@
         if (hit >= 0) {
           annSel = hit;
           annRedraw();
-          try { mgpToast('已选中标注 · Backspace 删除', true); } catch (e) { }
+          try { mgpToast('已选中 · 拖动移动 · 双击文字改内容 · Backspace 删除', true); } catch (e) { }
         } else {
           annSel = -1;
           annRedraw();
@@ -4235,6 +4300,17 @@
       annPendingText.txt = inp.value;
       annRedraw();
     });
+    canvas.addEventListener('dblclick', e => {
+      // 双击文字标注：改内容（位置不动）；双击其它类型不做处理
+      const p = annPos(e);
+      const hit = annHitTest(p);
+      if (hit < 0) return;
+      const a = annAnnots[hit];
+      if (!a || a.type !== 'text') return;
+      annSel = hit;
+      annStartText({ x: a.x, y: a.y }, hit);
+      try { mgpToast('修改文字 · Enter 确认 / Esc 取消', true); } catch (err) { }
+    });
     inp.addEventListener('blur', () => { if (annPendingText) annCommitText(); });
     // 自检钩子（只读快照）：文本输入框位置 / 待确认文本的排版 / 已确认标注
     window.__mgpAnnDebug = () => {
@@ -4250,6 +4326,8 @@
           w: canvas.clientWidth, h: canvas.clientHeight, pxW: canvas.width, pxH: canvas.height, scale: annScale },
         layout: L,
         sel: annSel,
+        moving: !!annMove,
+        editingIdx: annEditingIdx,
         playing: video ? !video.paused : null,
         stroke: annStroke ? { moved: Math.round(annStroke.moved), n: annStroke.pts.length } : null,
         dragging: !!annDrag,

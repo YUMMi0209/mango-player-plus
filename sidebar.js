@@ -48,5 +48,5 @@
   });
 
   MPP.load(true);
-  setInterval(() => MPP.load(false), 1000);
+  setInterval(() => { if (!document.hidden) MPP.load(false); }, 1000);
 })();
