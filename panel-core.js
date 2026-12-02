@@ -448,47 +448,111 @@ const MPP = (() => {
     clearTimeout(panelToastTimer);
     panelToastTimer = setTimeout(() => t.classList.remove('show'), 2400);
   }
-  // ─── 标题圆点的小玩法 ─────────────────────────
-  // 1) 有新记录时脉冲一下（不打扰，只是「我记下了」的反馈）
-  // 2) 悬停显示当前记录数
-  // 3) 点击在「舒展 / 紧凑」之间切换（记在本机，两个面板共用）
-  const DENSITY_KEY = 'mpp_row_density';
+  // ─── 标题圆点的彩蛋菜单 ─────────────────────
+  // 点圆点弹出小菜单：随机跳一条 / 看战绩 / 撒一把芒果。只做趣味互动，不影响记录。
   let lastRecCount = null;
-  function applyDensity() {
-    let v = 'comfortable';
-    try { v = localStorage.getItem(DENSITY_KEY) === 'compact' ? 'compact' : 'comfortable'; } catch (e) { }
-    document.body.dataset.density = v;
-    return v;
+  function eggHost() {
+    let m = document.getElementById('mpp-egg');
+    if (m) return m;
+    m = document.createElement('div');
+    m.id = 'mpp-egg';
+    m.className = 'egg-menu';
+    m.innerHTML =
+      '<button type="button" class="egg-item" data-act="rand">' +
+        '<svg class="egg-ico" viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.6-3.7"/><path d="M13.5 2.5v3.2h-3.2"/></svg>' +
+        '随机跳一条<small>试试手气</small></button>' +
+      '<button type="button" class="egg-item" data-act="stats">' +
+        '<svg class="egg-ico" viewBox="0 0 16 16"><path d="M3 13V7M8 13V3M13 13V9"/></svg>' +
+        '看看战绩<small></small></button>' +
+      '<button type="button" class="egg-item" data-act="mango">' +
+        '<svg class="egg-ico" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5"/><path d="M8 3c1.6-1 3-1 4 0"/></svg>' +
+        '撒一把芒果<small>彩蛋</small></button>';
+    document.body.appendChild(m);
+    return m;
   }
-  function bindBrandDot() {
-    applyDensity();
+  function eggClose() {
+    const m = document.getElementById('mpp-egg');
+    if (m) m.classList.remove('on');
+  }
+  function eggStats() {
+    const mk = (logs && logs.marks) ? logs.marks.length : 0;
+    const io = (logs && logs.inOut) ? logs.inOut.length : 0;
+    panelToast('这个视频：' + mk + ' 条标记 · ' + io + ' 条片段' + (mk + io ? '，已经记了不少了' : '，还一条都没记'));
+  }
+  function eggRandom() {
+    const pool = [];
+    (logs && logs.marks || []).forEach(r => pool.push({ t: r.time, tc: r.tc }));
+    (logs && logs.inOut || []).forEach(r => pool.push({ t: r.inTime, tc: r.inTC }));
+    if (!pool.length) { panelToast('还没有记录，先按 I / O / M 记一条'); return; }
+    const pick = pool[Math.floor(Math.random() * pool.length)];
+    execInPage(fnJump, [pick.t]).then(ok => {
+      panelToast(ok === false ? '跳转失败，可能当前不在视频页' : '随机落到 ' + pick.tc);
+    }).catch(() => panelToast('跳转失败，可能当前不在视频页'));
+  }
+  function eggMango() {
+    try {
+      const fx = document.createElement('div');
+      fx.className = 'egg-fx';
+      for (let i = 0; i < 26; i++) {
+        const d = document.createElement('i');
+        const ang = Math.random() * Math.PI * 2;
+        const dist = 60 + Math.random() * 180;
+        d.style.left = (20 + Math.random() * 60) + '%';
+        d.style.top = (55 + Math.random() * 20) + '%';
+        d.style.setProperty('--dx', Math.round(Math.cos(ang) * dist) + 'px');
+        d.style.setProperty('--dy', Math.round(-Math.abs(Math.sin(ang)) * dist - 40) + 'px');
+        d.style.animationDelay = (Math.random() * 0.18).toFixed(2) + 's';
+        d.style.background = i % 3 === 0 ? 'var(--mk)' : 'var(--orange)';
+        fx.appendChild(d);
+      }
+      document.body.appendChild(fx);
+      setTimeout(() => fx.remove(), 1400);
+      panelToast('🥭 芒果雨！');
+    } catch (e) { }
+  }
+  function bindBrandEgg() {
+    const menu = eggHost();
+    const place = () => {
+      const brand = document.querySelector('.brand');
+      if (!brand) return;
+      const r = brand.getBoundingClientRect();
+      menu.style.left = Math.round(r.left + 4) + 'px';
+      menu.style.top = Math.round(r.bottom + 6) + 'px';
+    };
     document.querySelectorAll('.brand').forEach(b => {
       b.style.cursor = 'pointer';
       b.setAttribute('role', 'button');
       b.setAttribute('tabindex', '0');
+      b.title = '点我，有彩蛋';
       const toggle = () => {
-        const next = (document.body.dataset.density === 'compact') ? 'comfortable' : 'compact';
-        try { localStorage.setItem(DENSITY_KEY, next); } catch (e) { }
-        applyDensity();
-        panelToast(next === 'compact' ? '列表：紧凑' : '列表：舒展');
+        place();
+        menu.classList.toggle('on');
       };
-      b.addEventListener('click', e => { e.preventDefault(); toggle(); });
+      b.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); toggle(); });
       b.addEventListener('keydown', e => {
         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); }
       });
     });
+    menu.addEventListener('click', e => {
+      const btn = e.target.closest('.egg-item');
+      if (!btn) return;
+      const act = btn.dataset.act;
+      eggClose();
+      if (act === 'rand') eggRandom();
+      else if (act === 'stats') eggStats();
+      else if (act === 'mango') eggMango();
+    });
+    document.addEventListener('click', e => {
+      if (!e.target.closest('#mpp-egg') && !e.target.closest('.brand')) eggClose();
+    });
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') eggClose(); });
   }
   function brandBump() {
     document.querySelectorAll('.brand').forEach(b => {
       b.classList.remove('bump');
-      void b.offsetWidth;   // 重启动画
+      void b.offsetWidth;
       b.classList.add('bump');
       setTimeout(() => b.classList.remove('bump'), 700);
-    });
-  }
-  function refreshBrandTip(count) {
-    document.querySelectorAll('.brand').forEach(b => {
-      b.title = '点击切换 舒展 / 紧凑 · 当前 ' + count + ' 条记录';
     });
   }
 
@@ -722,7 +786,7 @@ const MPP = (() => {
     els.histExport = $(cfg.histExport);
     els.histClear = $(cfg.histClear);
     els.histSort = $('#hist-sort');
-    bindBrandDot();
+    bindBrandEgg();
     els.histSortDir = $('#hist-sort-dir');
     els.histSelInfo = $('#hist-sel');
     els.togRecHigh = $('#tog-rec-high');
@@ -922,7 +986,6 @@ const MPP = (() => {
     const recCount = (res.logs && res.logs.marks ? res.logs.marks.length : 0) + (res.logs && res.logs.inOut ? res.logs.inOut.length : 0);
     if (lastRecCount !== null && recCount !== lastRecCount) brandBump();
     lastRecCount = recCount;
-    refreshBrandTip(recCount);
     // 数据变化时按记录指纹保留仍存在的选中项，避免轮询刷新打断勾选
     const prev = logs;
     logs = res.logs || { inOut: [], marks: [] };
