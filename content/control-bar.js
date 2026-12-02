@@ -324,15 +324,6 @@
 .mgp-side-col.right .mgp-side-btn::after{right:calc(100% + 8px)}
 .mgp-side-btn .mgp-icon{display:block;margin:0}
 .mgp-icon{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
-#mgp-step-hint{
-  position:absolute;left:50%;top:52px;
-  transform:translateX(-50%) translateY(-4px);
-  padding:2px 8px;border-radius:999px;background:rgba(255,95,0,.92);color:#fff;
-  font:600 11px/1.6 "JetBrains Mono","Cascadia Code",Consolas,monospace;
-  opacity:0;pointer-events:none;transition:opacity .15s,transform .15s;z-index:2147483647;white-space:nowrap;
-}
-#mgp-step-hint.on{opacity:1;transform:translateX(-50%) translateY(0)}
-#mgp-tc.tc-step{box-shadow:0 0 0 2px rgba(255,95,0,.85)}
 #mgp-tc{
   display:flex;align-items:center;gap:5px;
   background:rgba(17,17,20,.6);
@@ -709,8 +700,6 @@
   let lastFrameInfo = null;
   // 实测的「一次上屏间隔」（≈ 1/刷新率，通常 16.7ms）：仅用于诊断输出（frameDebug）
   let displayQuantum = 16.7;
-  // 实测帧间隔（秒）：逐帧进退用它，比 1/FPS 更准（FPS 是取整值，23.976→24 会累积偏差）
-  let frameIvMeasured = 0;
   const dqSamples = [];
   // 回调「滞后帧数」：rVFC 回调可能被主线程拖后（站点越忙、倍速越高落后越多），回调里报的
   // 那一帧会比屏幕上真正在放的那一帧旧 lag 帧。lag 不靠猜，靠**画面指纹**实测
@@ -764,7 +753,6 @@
           if (intervals.length > 60) intervals.shift();
           const sorted = intervals.slice().sort((a, b) => a - b);
           const m = sorted[Math.floor(sorted.length / 2)];
-          if (m > 0.004 && m < 0.2 && Math.abs(m - frameIvMeasured) > 0.0002) frameIvMeasured = m;   // 实测帧间隔
           const detected = Math.round(1 / m);
           if (detected >= 20 && detected <= 120 && detected !== FPS) {
             FPS = detected; lastTCFrame = -1;
@@ -978,97 +966,6 @@
   // 时间码基准 = 「当前正在渲染的那一帧的视频时间」= 上屏帧 mediaTime + 实测滞后 − 首帧 PTS 偏移。
   // 早先版本按墙上时钟连续外推，会算出不存在的中间值（站点卡顿/高倍速下更偏）；
   // 现在只用「真实上屏帧 + 实测滞后」，并由截图时的指纹校准持续修正。
-  // 逐帧：以「基准帧号 + 意图累加」推进，seek 到帧中点；每轮结束后按**真实渲染帧**校准基准，
-  // 避免帧号缓存越走越偏（表现为「偶尔按了不动」「走一段后彻底失效」）。
-  // 真实显示帧的帧号：优先用 rVFC 报上来的 mediaTime（那是屏幕上那一帧）
-  // 逐帧：全部在「媒体时间轴」上算，锚点 = 屏幕上那一帧的 mediaTime（rVFC 上报值）。
-  //  - 不再用帧号 × 1/FPS 推算绝对时间：片源首帧 PTS 偏移（ptsOffset）会让它整体错几帧，
-  //    这正是「有时跳好几帧」的来源；
-  //  - 帧间隔用实测值 frameIvMeasured（23.976 / 29.97 / 50fps 都准），
-  //    避免按取整后的 FPS 步进，一次跨两帧。
-// 逐帧：以「命令位置」单调推进 —— 起点 = 当前上屏帧 mediaTime + 半帧（帧中点），
-// 之后每次按键只做 ± 实测帧间隔；seek 进行中按下会合并，落地后一次走完，避免「一次跳好几帧」。
-let stepPos = null, stepBusy = false, stepPend = 0, stepShown = 0, stepShownT = null, stepLastDir = 0, stepTimer = null;
-function stepIv() {
-  if (frameIvMeasured > 0.004 && frameIvMeasured < 0.2) return frameIvMeasured;
-  return 1 / (FPS > 0 ? FPS : 25);
-}
-function shownMediaTime() {
-  const f = lastFrameInfo;
-  if (f && f.mediaTime != null && isFinite(f.mediaTime)) return f.mediaTime;
-  if (lastFrameMediaTime != null && isFinite(lastFrameMediaTime)) return lastFrameMediaTime;
-  return isFinite(video && video.currentTime) ? video.currentTime : 0;
-}
-function seekTo(t) {
-  return new Promise(resolve => {
-    let done = false;
-    const finish = () => { if (done) return; done = true; try { video.removeEventListener('seeked', finish); } catch (e) { } resolve(); };
-    try { video.addEventListener('seeked', finish, { once: true }); } catch (e) { }
-    try { video.currentTime = t; } catch (e) { finish(); }
-    setTimeout(finish, 500);
-  });
-}
-function stepFrame(dir) {
-  if (!video) return;
-  if (!video.paused) { try { video.pause(); } catch (e) { } }
-  const iv = stepIv();
-  if (stepPos == null) stepPos = shownMediaTime() + 0.5 * iv;   // 当前显示帧的中点
-  if (dir !== stepLastDir) { stepShown = 0; stepLastDir = dir; }   // 换方向重新计数（提示按本次方向显示）
-  stepShown += dir;
-  showStepHint(stepShown);
-  clearTimeout(stepShownT);
-  stepShownT = setTimeout(() => { stepShown = 0; stepLastDir = 0; }, 800);
-  stepPos += dir * iv;
-  if (stepBusy) { stepPend += dir; return; }   // 正在 seek：合并
-  // 70ms 合并窗口：连按只发一次 seek
-  clearTimeout(stepTimer);
-  stepTimer = setTimeout(() => { stepTimer = null; stepBusy = true; void applyStep(); }, 70);
-}
-async function applyStep() {
-  if (!video) return;
-  const iv = stepIv();
-  const lo = getSeekableStart();
-  const dur = (isFinite(video.duration) && video.duration > 0) ? video.duration : Infinity;
-  stepPos = Math.max(lo, Math.min(dur - iv * 0.5, stepPos));
-  await seekTo(stepPos);
-  if (stepPend) {
-    const d = stepPend;
-    stepPend = 0;
-    stepPos = Math.max(lo, Math.min(dur - iv * 0.5, stepPos + d * iv));
-    await applyStep();
-    return;
-  }
-  stepBusy = false;
-}
-  let stepHintEl = null, stepHintT = null;
-  function showStepHint(frames) {
-    const tc = qs('#mgp-tc');
-    if (tc) {
-      tc.classList.add('tc-step');
-      clearTimeout(stepHintT);
-      stepHintT = setTimeout(() => tc.classList.remove('tc-step'), 220);
-    }
-    if (!stepHintEl) {
-      stepHintEl = document.createElement('div');
-      stepHintEl.id = 'mgp-step-hint';
-      stepHintEl.setAttribute('aria-live', 'polite');
-      // 挂进控制条内部：位置按「时间码当前所在位置」算，时间码下移（回避）时提示跟着走
-      const bar = qs('#mgp-bar');
-      if (bar) { try { bar.appendChild(stepHintEl); } catch (e) { } }
-      else if (shadow) { try { shadow.appendChild(stepHintEl); } catch (e) { } }
-    }
-    if (!stepHintEl) return;
-    // 跟随时间码：用 offsetLeft/Top（同一 shadow 内，不受 transform 影响）
-    const tcn = qs('#mgp-tc');
-    if (tcn && stepHintEl.parentElement === tcn.parentElement) {
-      stepHintEl.style.left = (tcn.offsetLeft + tcn.offsetWidth / 2) + 'px';
-      stepHintEl.style.top = (tcn.offsetTop + tcn.offsetHeight + 6) + 'px';
-    }
-    stepHintEl.textContent = (frames > 0 ? '+' : '') + frames + ' 帧';
-    stepHintEl.classList.add('on');
-    clearTimeout(stepHintEl.__t);
-    stepHintEl.__t = setTimeout(() => stepHintEl.classList.remove('on'), 700);
-  }
   function dispTime() {
     const est = frameTimeNow();
     if (est == null) return video ? video.currentTime : 0;
@@ -3219,8 +3116,18 @@ async function applyStep() {
     // 只认半角就会「按了没反应」。这里同时认全角字符与物理键位（e.code），键盘布局/输入法都不影响
     const kPrevFrame = e.key === ',' || e.key === '，' || e.key === '､' || e.code === 'Comma';
     const kNextFrame = e.key === '.' || e.key === '。' || e.code === 'Period';
-    if (kPrevFrame) { e.preventDefault(); stepFrame(-1); return; }
-    if (kNextFrame) { e.preventDefault(); stepFrame(1); return; }
+    if (kPrevFrame) {
+      e.preventDefault();
+      video.currentTime = Math.max(getSeekableStart(), video.currentTime - 1 / FPS);
+      mgpToast('前一帧 ( ' + fmtTC(dispTime()) + ' )');
+      return;
+    }
+    if (kNextFrame) {
+      e.preventDefault();
+      video.currentTime = Math.min(video.duration || Infinity, video.currentTime + 1 / FPS);
+      mgpToast('后一帧 ( ' + fmtTC(dispTime()) + ' )');
+      return;
+    }
     // ↑ / ↓：后退 / 前进 1 秒（与 PageUp / PageDown 同义，单手更顺手）
     if (e.key === 'ArrowUp' || e.code === 'ArrowUp') {
       e.preventDefault();
@@ -4745,6 +4652,51 @@ async function applyStep() {
     }
     return (idx != null && arr[idx]) ? idx : -1;
   }
+  // ─── 彩蛋：芒果雨（在网页里全屏播放 2 秒，不进面板、不弹 Toast）───
+  function mangoRain() {
+    try {
+      if (document.getElementById('mgp-mango')) return true;
+      if (!document.getElementById('mgp-mango-style')) {
+        const st = document.createElement('style');
+        st.id = 'mgp-mango-style';
+        st.textContent = '#mgp-mango{position:fixed;inset:0;z-index:2147483647;pointer-events:none;overflow:hidden;' +
+          'background:radial-gradient(120% 90% at 50% 96%,rgba(255,95,0,.18),rgba(255,95,0,.05) 42%,transparent 72%)}' +
+          '#mgp-mango i{position:absolute;left:var(--x);top:var(--y);font-size:var(--s);line-height:1;display:flex;' +
+          'align-items:center;justify-content:center;font-family:"Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif;' +
+          'filter:drop-shadow(0 4px 10px rgba(255,120,40,.45)) drop-shadow(0 0 16px rgba(255,95,0,.28));' +
+          'opacity:0;transform:translate(-50%,-50%) scale(.3);' +
+          'animation:mgpMangoFly var(--dur) cubic-bezier(.18,.72,.2,1) var(--delay) forwards}' +
+          '@keyframes mgpMangoFly{0%{opacity:0;transform:translate(-50%,-50%) scale(.25) rotate(0)}12%{opacity:1}' +
+          '100%{opacity:0;transform:translate(calc(-50% + var(--dx)),calc(-50% + var(--dy))) scale(1.1) rotate(var(--rot))}}';
+        document.head.appendChild(st);
+      }
+      const fx = document.createElement('div');
+      fx.id = 'mgp-mango';
+      const EMOJI = ['🥭', '🥭', '🥭', '🥭', '✨'];
+      for (let i = 0; i < 80; i++) {
+        const d = document.createElement('i');
+        const launch = Math.random() < 0.7;
+        const x = launch ? (10 + Math.random() * 80) : Math.random() * 100;
+        const y = launch ? (80 + Math.random() * 14) : (5 + Math.random() * 75);
+        const ang = launch ? (-Math.PI / 2) + (Math.random() - 0.5) * 1.6 : Math.random() * Math.PI * 2;
+        const dist = launch ? (220 + Math.random() * 520) : (140 + Math.random() * 380);
+        const grav = launch ? (0.4 + Math.random() * 0.6) : 0.2;
+        d.textContent = EMOJI[i % EMOJI.length];
+        d.style.cssText = '--x:' + x.toFixed(1) + '%;--y:' + y.toFixed(1) + '%;'
+          + '--dx:' + Math.round(Math.cos(ang) * dist) + 'px;'
+          + '--dy:' + Math.round(Math.sin(ang) * dist + dist * grav) + 'px;'
+          + '--s:' + Math.round(16 + Math.random() * 34) + 'px;'
+          + '--dur:' + (1.5 + Math.random() * 0.5).toFixed(2) + 's;'
+          + '--delay:' + (Math.random() * 0.4).toFixed(2) + 's;'
+          + '--rot:' + Math.round((Math.random() - 0.5) * 1080) + 'deg;';
+        fx.appendChild(d);
+      }
+      document.body.appendChild(fx);
+      setTimeout(() => { try { fx.remove(); } catch (e) { } }, 2100);
+      return true;
+    } catch (e) { return false; }
+  }
+  try { window.__mgpMangoRain = mangoRain; } catch (e) { }
   window.__mgpAPI = {
     getRealtime() { return rtOn(); },
     setRealtime(on) { return setRtTime(on); },
