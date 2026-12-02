@@ -1019,7 +1019,8 @@
     const curIdx = (stepIdx != null) ? stepIdx : Math.floor((from + 1e-3) * F);
     const maxIdx = (isFinite(video.duration) && video.duration > 0)
       ? Math.max(0, Math.ceil(video.duration * F) - 1) : Infinity;
-    const idx = Math.max(0, Math.min(maxIdx, curIdx + dir));
+    let idx = Math.max(0, Math.min(maxIdx, curIdx + dir));
+    if (idx === curIdx) idx = Math.max(0, Math.min(maxIdx, curIdx + dir * 2));   // 贴边时至少挪一帧
     stepIdx = idx;
     stepCount += (idx - curIdx);
     // 停止连按 500ms 后丢掉帧号缓存，下次从「实际显示帧」重新读（用户可能拖过进度条）
@@ -1034,21 +1035,22 @@
       stepCount = 0;
       if (!video || stepIdx == null) return;
       const want = stepIdx;
+      const prevIdx = Math.floor((dispTime() + 1e-3) * F);
       try { video.currentTime = Math.max(getSeekableStart(), Math.min(video.duration || Infinity, target)); } catch (e) { }
       showStepHint(frames);
-      // 兜底校验：有的站点播放器会把 seek 再吸附走 1~2 帧（就是「只能退不能进」的元凶之一）。
-      // 等它渲染完，读一次实际显示帧号；不对就按差值补一次（只补一次，避免来回抖）。
-      const checkAt = performance.now();
+      // 只在「画面完全没动」时补一次（真正的吸附）；正常差一帧不补 ——
+      // 后退时再补一次 seek 会有一次可见的二次解码，就是用户看到的「抽一下」。
       setTimeout(() => {
         if (!video || stepIdx == null || stepIdx !== want) return;   // 期间又按过键 → 交给下一轮
         const d2 = dispTime();
         if (!isFinite(d2) || d2 < 0) return;
         const got = Math.floor((d2 + 1e-3) * F);
-        const diff = want - got;
-        if (!diff || Math.abs(diff) > 2) return;
-        const fix = target + diff / F;
+        if (got !== prevIdx) return;            // 画面已经动过 → 不再补
+        if (got === want) return;
+        // 没动：多半是贴边或被吸附，再推 -> 前进/后退各多给半帧
+        const fix = (want + (dir > 0 ? 0.75 : 0.25)) / F;
         try { video.currentTime = Math.max(getSeekableStart(), Math.min(video.duration || Infinity, fix)); } catch (e) { }
-      }, 220);
+      }, 260);
     }, 80);
   }
   // 轻量反馈：不再每次重建 Toast（那是 DOM 抖动 + 布局计算），只闪一下时间码并显示「±N 帧」
