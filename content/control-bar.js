@@ -340,6 +340,14 @@
 .mgp-side-col.right .mgp-side-btn::after{right:calc(100% + 8px)}
 .mgp-side-btn .mgp-icon{display:block;margin:0}
 .mgp-icon{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
+#mgp-step-hint{
+  position:absolute;top:52px;left:50%;transform:translateX(-50%) translateY(-4px);
+  padding:2px 8px;border-radius:999px;background:rgba(255,95,0,.92);color:#fff;
+  font:600 11px/1.6 "JetBrains Mono","Cascadia Code",Consolas,monospace;
+  opacity:0;pointer-events:none;transition:opacity .15s,transform .15s;z-index:2147483647;
+}
+#mgp-step-hint.on{opacity:1;transform:translateX(-50%) translateY(0)}
+#mgp-tc.tc-step{box-shadow:0 0 0 2px rgba(255,95,0,.85)}
 #mgp-tc{
   display:flex;align-items:center;gap:5px;
   background:rgba(17,17,20,.6);
@@ -451,7 +459,7 @@
 .b-ot{background:#2ecc71;color:#fff}
 .b-mk{background:#f39c12;color:#000}
 	/* Timecode custom tooltip */
-	#mgp-tc{position:relative}
+#mgp-tc{position:relative}
 	#mgp-tc::after{
 	  content:'复制当前时间码';position:absolute;top:calc(100% + 8px);left:50%;transform:translateX(-50%);
 	  background:rgba(17,17,20,.92);color:#fff;padding:7px 10px;border-radius:999px;
@@ -994,6 +1002,61 @@
   // 时间码基准 = 「当前正在渲染的那一帧的视频时间」= 上屏帧 mediaTime + 实测滞后 − 首帧 PTS 偏移。
   // 早先版本按墙上时钟连续外推，会算出不存在的中间值（站点卡顿/高倍速下更偏）；
   // 现在只用「真实上屏帧 + 实测滞后」，并由截图时的指纹校准持续修正。
+  // 逐帧进退：原来每按一次就 `currentTime += 1/FPS` —— 站点播放器每次 seek 都要重新定位解码，
+  // 连按时又会排队好多个 seek，表现为「按了没反应 / 卡一下才动」。
+  // 现在：首按暂停（逐帧本来就该停在画面上）、按帧号对齐、连按在 80ms 内合并成一次 seek。
+  let stepTarget = null, stepTimer = null, stepCount = 0;
+  function stepFrame(dir) {
+    if (!video) return;
+    const F = FPS > 0 ? FPS : 25;
+    if (!video.paused) { try { video.pause(); } catch (e) { } }
+    // dispTime() 在读不到渲染帧时可能给出 NaN（刚暂停 / 首帧未上报）——退回播放头时间，别把 seek 打到 0
+    const d = dispTime();
+    const from = (isFinite(d) && d >= 0) ? d : (isFinite(video.currentTime) ? video.currentTime : 0);
+    const base = (stepTarget != null) ? stepTarget
+      : Math.floor((from + 1e-3) * F) / F;          // 对齐到当前帧的帧起点
+    let t = base + dir / F;
+    if (!isFinite(t)) return;
+    const lo = getSeekableStart();
+    const hi = (isFinite(video.duration) && video.duration > 0) ? Math.max(lo, video.duration - 1 / F) : Infinity;
+    t = Math.max(lo, Math.min(hi, t));
+    stepTarget = t;
+    stepCount += dir;
+    // 连按合并：停顿 80ms 才真正 seek，避免站点播放器被一串 seek 拖住
+    clearTimeout(stepTimer);
+    stepTimer = setTimeout(() => {
+      stepTimer = null;
+      const target = stepTarget;
+      const frames = stepCount;
+      stepTarget = null; stepCount = 0;
+      if (!video || target == null) return;
+      try { video.currentTime = target; } catch (e) { }
+      showStepHint(frames);
+    }, 80);
+  }
+  // 轻量反馈：不再每次重建 Toast（那是 DOM 抖动 + 布局计算），只闪一下时间码并显示「±N 帧」
+  let stepHintEl = null, stepHintT = null;
+  function showStepHint(frames) {
+    const F = FPS > 0 ? FPS : 25;
+    const tc = qs('#mgp-tc');
+    if (tc) {
+      tc.classList.add('tc-step');
+      clearTimeout(stepHintT);
+      stepHintT = setTimeout(() => tc.classList.remove('tc-step'), 220);
+    }
+    if (!stepHintEl) {
+      stepHintEl = document.createElement('div');
+      stepHintEl.id = 'mgp-step-hint';
+      stepHintEl.setAttribute('aria-live', 'polite');
+      if (shadow) { try { shadow.appendChild(stepHintEl); } catch (e) { } }
+    }
+    if (!stepHintEl) return;
+    stepHintEl.textContent = (frames > 0 ? '+' : '') + frames + ' 帧';
+    stepHintEl.classList.add('on');
+    clearTimeout(stepHintEl.__t);
+    stepHintEl.__t = setTimeout(() => stepHintEl.classList.remove('on'), 700);
+  }
+
   function dispTime() {
     const est = frameTimeNow();
     if (est == null) return video ? video.currentTime : 0;
@@ -3198,18 +3261,8 @@
     // 只认半角就会「按了没反应」。这里同时认全角字符与物理键位（e.code），键盘布局/输入法都不影响
     const kPrevFrame = e.key === ',' || e.key === '，' || e.key === '､' || e.code === 'Comma';
     const kNextFrame = e.key === '.' || e.key === '。' || e.code === 'Period';
-    if (kPrevFrame) {
-      e.preventDefault();
-      video.currentTime = Math.max(getSeekableStart(), video.currentTime - 1 / FPS);
-      mgpToast('前一帧 ( ' + fmtTC(dispTime()) + ' )', true);
-      return;
-    }
-    if (kNextFrame) {
-      e.preventDefault();
-      video.currentTime = Math.min(video.duration || Infinity, video.currentTime + 1 / FPS);
-      mgpToast('后一帧 ( ' + fmtTC(dispTime()) + ' )', true);
-      return;
-    }
+    if (kPrevFrame) { e.preventDefault(); stepFrame(-1); return; }
+    if (kNextFrame) { e.preventDefault(); stepFrame(1); return; }
 
     // ↑ / ↓：后退 / 前进 1 秒（与 PageUp / PageDown 同义，单手更顺手）
     if (e.key === 'ArrowUp' || e.code === 'ArrowUp') {

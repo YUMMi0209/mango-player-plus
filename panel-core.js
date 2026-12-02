@@ -297,7 +297,17 @@ const MPP = (() => {
       const inOut = Array.isArray(e.inOut) ? e.inOut.length : 0;
       if (marks + inOut === 0) { zeroKeys.push(k); continue; }
       const t = titles[k] || {};
+      // times / ioKeys：给面板算「页面记录 ∪ 导入明细」的并集用，避免重复导入把历史计数越叠越大
+      const times = (Array.isArray(e.marks) ? e.marks : [])
+        .map(m => (m && m.time != null && isFinite(m.time)) ? Math.round(Number(m.time) * 100) / 100 : null)
+        .filter(v => v != null).slice(0, 600);
+      const ioKeys = (Array.isArray(e.inOut) ? e.inOut : [])
+        .map(u => (u && isFinite(u.inTime) && isFinite(u.outTime))
+          ? (Math.round(u.inTime * 100) / 100) + '|' + (Math.round(u.outTime * 100) / 100)
+          : (u && u.inTC ? (u.inTC + '|' + u.outTC) : null))
+        .filter(Boolean).slice(0, 400);
       out.push({ key: k, title: String(t.title || '').trim(), url: t.url || '', marks, inOut,
+        times: times, ioKeys: ioKeys,
         savedAt: Number(e.savedAt) || 0, createdAt: Number(e.createdAt) || Number(e.savedAt) || 0 });
     }
     for (const k of Object.keys(titles)) {
@@ -2299,6 +2309,8 @@ const MPP = (() => {
       // 直接改候选里的 marks（导入时用的就是它），做到「所见即所导」。
       function bindPreviewEditing() {
         const marks = previewList.__marks || [];
+        // 任何手工改动都打上标记：确认导入时不再拿「重新解析的原始表」覆盖用户改过的清单
+        const touch = () => { previewList.__edited = true; };
         previewList.querySelectorAll(".qc-ptc-in").forEach(inp => {
           inp.addEventListener("change", () => {
             const i = +inp.dataset.i;
@@ -2306,6 +2318,7 @@ const MPP = (() => {
             if (sec == null) { inp.classList.add("bad"); return; }
             inp.classList.remove("bad");
             marks[i].time = sec;
+            touch();
             inp.value = fmtMark(sec);
             const valid = marks.filter(x => x.time != null && isFinite(x.time)).length;
             summaryEl.textContent = "将导入 " + valid + " 条" + (valid !== marks.length ? " · " + (marks.length - valid) + " 条无效将被跳过" : "");
@@ -2313,11 +2326,12 @@ const MPP = (() => {
           });
         });
         previewList.querySelectorAll(".qc-pnote-in").forEach(inp => {
-          inp.addEventListener("input", () => { marks[+inp.dataset.i].note = inp.value; });
+          inp.addEventListener("input", () => { marks[+inp.dataset.i].note = inp.value; touch(); });
         });
         previewList.querySelectorAll(".qc-pdel").forEach(btn => {
           btn.addEventListener("click", () => {
             marks.splice(+btn.dataset.i, 1);
+            previewList.__edited = true;
             previewList.__editingKey = "";
             refreshPreview();
           });
@@ -2325,6 +2339,7 @@ const MPP = (() => {
         const addBtn = previewList.querySelector(".qc-add-row");
         if (addBtn) addBtn.addEventListener("click", () => {
           marks.push({ time: null, note: "" });
+          previewList.__edited = true;
           previewList.__editingKey = "";
           refreshPreview();
           const inputs = previewList.querySelectorAll(".qc-ptc-in");
@@ -2339,6 +2354,7 @@ const MPP = (() => {
         if (previewList.__editingKey !== key) {
           previewList.__editingKey = key;
           previewList.__marks = c ? (c.marks || []).slice() : [];
+          previewList.__edited = false;
         }
         const marks = previewList.__marks;
         if (c) c.marks = marks;
@@ -2486,10 +2502,15 @@ const MPP = (() => {
       // 导入前：有 6 位紧凑时间码（011218 两种读法都成立）就整批问一次读法
       const confirmThenFinish = () => {
         const c = selectedCand();
-        const marks = c ? (c.marks || []) : [];
+        const edited = previewList && previewList.__edited;
+        // 只导入有有效时间码的行（新增但没填时间码的行不导，也不导到 00:00）
+        const marks = (c ? (c.marks || []) : []).filter(m => m && m.time != null && isFinite(m.time) && m.time >= 0);
         if (!marks.length) { panelToast('没有可导入的时间码'); return; }
+        const dropped = (c ? (c.marks || []).length : 0) - marks.length;
         const existing = (logs.marks ? logs.marks.length : 0) + (logs.inOut ? logs.inOut.length : 0);
         const askForm = () => {
+          // 清单被手工改过：以清单为准，不能再按「另一套读法」把整批时间码重新算一遍（那会把编辑覆盖掉）
+          if (edited) return Promise.resolve({ needed: false, edited: true });
           if (!c || !c.has6) return Promise.resolve({ needed: false });
           const raw = firstSixDigit(c.rows);
           if (!raw) return Promise.resolve({ needed: false });
@@ -2516,7 +2537,8 @@ const MPP = (() => {
         };
         askForm().then(res => {
           if (res.needed && !res.opt) return;      // 在读法弹窗里取消 → 整体不导入
-          if (!res.opt) { go(marks); return; }
+          if (res.edited) { if (dropped > 0) panelToast(dropped + ' 行没有有效时间码，已跳过'); go(marks); return; }
+          if (!res.opt) { if (dropped > 0) panelToast(dropped + ' 行没有有效时间码，已跳过'); go(marks); return; }
           let list = marks;
           try {
             const r = QcImport.parse([{ name: c.sheet, rows: c.rows }],
@@ -2588,14 +2610,17 @@ const MPP = (() => {
   async function applyQcPick(pick, meta) {
     const byTime = new Map();
     let total = 0;
+    let skipped = 0;
     const pushMark = (time, note) => {
+      // 无效时间码（新增行没填 / 解析失败）直接跳过，避免被当成 00:00:00:00 导进去
+      if (time == null || !isFinite(time) || time < 0) { skipped++; return; }
       total++;
       const k = Math.round(time * 100) / 100;
       const prev = byTime.get(k);
-      if (!prev) byTime.set(k, { time: k, note: note });
-      else if (note && prev.note.indexOf(note) < 0) prev.note = (prev.note ? prev.note + ' / ' : '') + note;
+      if (!prev) byTime.set(k, { time: k, note: note || '' });
+      else if (note && (prev.note || '').indexOf(note) < 0) prev.note = (prev.note ? prev.note + ' / ' : '') + note;
     };
-    (pick.marks || []).forEach(m => pushMark(m.time, m.note));
+    (pick.marks || []).forEach(m => { if (m) pushMark(m.time, m.note); });
     const marks = [...byTime.values()].sort((a, b) => a.time - b.time);
     if (!marks.length) { panelToast('没有可导入的时间码'); return false; }
     let added = 0;
@@ -2606,6 +2631,7 @@ const MPP = (() => {
     }
     panelToast('已导入 ' + added + ' 条记录'
       + (total > marks.length ? '（' + (total - marks.length) + ' 条同时刻已合并）' : '')
+      + (skipped > 0 && !total ? '' : (skipped > 0 ? '（' + skipped + ' 行时间码无效已跳过）' : ''))
       + (added < marks.length ? '（' + (marks.length - added) + ' 条重复已跳过）' : ''));
     load(true);
     return true;
@@ -2817,17 +2843,23 @@ const MPP = (() => {
       const rs = groups[key];
       const first = rs[0];
       const entry = base[key] || { title: first.title || '', url: first.url || '', marks: [], inOut: [] };
-      const mkTcs = new Set((entry.marks || []).map(m => m.tc));
-      const ioTcs = new Set((entry.inOut || []).map(u => u.inTC + '|' + u.outTC));
+      // 按「数值时间」去重：同一行在不同 fps 下生成的 tc 字符串可能不同，按 tc 会让重复导入不断叠加
+      const mkKey = m => (m && m.time != null && isFinite(m.time)) ? (Math.round(m.time * 100) / 100) : String(m && m.tc || '');
+      const ioKey = u => (u && isFinite(u.inTime) && isFinite(u.outTime))
+        ? (Math.round(u.inTime * 100) / 100) + '|' + (Math.round(u.outTime * 100) / 100)
+        : String((u && u.inTC) + '|' + (u && u.outTC));
+      const mkTcs = new Set((entry.marks || []).map(mkKey));
+      const ioTcs = new Set((entry.inOut || []).map(ioKey));
       rs.forEach(r => {
         if (r.kind === 'marks') {
           const m = mkOf(r);
-          if (mkTcs.has(m.tc)) return;
+          const k3 = mkKey(m);
+          if (mkTcs.has(k3)) return;
           entry.marks.push(m);
-          mkTcs.add(m.tc); impAdded++;
+          mkTcs.add(k3); impAdded++;
         } else {
           const u = ioOf(r);
-          const k2 = u.inTC + '|' + u.outTC;
+          const k2 = ioKey(u);
           if (ioTcs.has(k2)) return;
           entry.inOut.push(u);
           ioTcs.add(k2); impAdded++;
@@ -2864,6 +2896,7 @@ const MPP = (() => {
       const gone = goneMap || {};
       let goneChanged = false;
       const map = {};
+      const pageTimes = {};   // key → { times:Set, ioKeys:Set }（只用于显示层的并集计数）
       Object.keys(storeMap).forEach(k => {
         const e = storeMap[k] || {};
         if ((e.marks || 0) + (e.inOut || 0) > 0) map[k] = e;
@@ -2884,6 +2917,10 @@ const MPP = (() => {
         }
         map[it.key] = { title: it.title || '', url: it.url || '', marks: it.marks, inOut: it.inOut,
           savedAt: Number(it.savedAt) || 0, createdAt: Number(it.createdAt) || Number(it.savedAt) || 0 };
+        pageTimes[it.key] = {
+          times: new Set(Array.isArray(it.times) ? it.times : []),
+          ioKeys: new Set(Array.isArray(it.ioKeys) ? it.ioKeys : [])
+        };
       });
       // 写回仅限本地索引（不包含导入计数，避免重复累积）；墓碑有变化时一起写回
       const patch = { mpp_history: map };
@@ -2896,12 +2933,40 @@ const MPP = (() => {
         const io = Array.isArray(e.inOut) ? e.inOut.length : 0;
         if (mk + io === 0) return;
         if (Number(gone[k] || 0)) return;   // 已删除（墓碑未解除）→ 不再显示
+        const base = pageTimes[k];
+        if (base) {
+          // 并集：同一时间码只算一次（重复导入同一张表不会再让计数膨胀）
+          let extraMk = 0, extraIo = 0;
+          (e.marks || []).forEach(m => {
+            const t = (m && m.time != null && isFinite(m.time)) ? Math.round(Number(m.time) * 100) / 100 : null;
+            if (t == null) { extraMk++; return; }
+            if (!base.times.has(t)) { base.times.add(t); extraMk++; }
+          });
+          (e.inOut || []).forEach(u => {
+            const key = (u && isFinite(u.inTime) && isFinite(u.outTime))
+              ? (Math.round(u.inTime * 100) / 100) + '|' + (Math.round(u.outTime * 100) / 100)
+              : (u && u.inTC ? (u.inTC + '|' + u.outTC) : null);
+            if (key == null) { extraIo++; return; }
+            if (!base.ioKeys.has(key)) { base.ioKeys.add(key); extraIo++; }
+          });
+          map[k] = {
+            title: map[k].title || e.title || '',
+            url: map[k].url || e.url || '',
+            marks: (map[k].marks || 0) + extraMk,
+            inOut: (map[k].inOut || 0) + extraIo,
+            savedAt: map[k].savedAt || 0,
+            createdAt: map[k].createdAt || 0
+          };
+          return;
+        }
         if (map[k]) {
           map[k] = {
             title: map[k].title || e.title || '',
             url: map[k].url || e.url || '',
             marks: (map[k].marks || 0) + mk,
-            inOut: (map[k].inOut || 0) + io
+            inOut: (map[k].inOut || 0) + io,
+            savedAt: map[k].savedAt || 0,
+            createdAt: map[k].createdAt || 0
           };
         } else {
           map[k] = { title: e.title || '', url: e.url || '', marks: mk, inOut: io };
