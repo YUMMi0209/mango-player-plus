@@ -130,10 +130,6 @@ const MPP = (() => {
     } catch (e) { }
     return false;
   }
-  // 彩蛋：芒果雨（页面里执行；页面侧由 control-bar 暴露 window.__mgpMangoRain）
-  function fnMangoRain() {
-    try { return !!(window.__mgpMangoRain && window.__mgpMangoRain()); } catch (e) { return false; }
-  }
   // 撤销：页面侧维护同一个撤销栈（打点 / 备注 / 颜色 / 时间码 / 导入 / 删除 / 清空）
   function fnUndo() {
     try { return (window.__mgpAPI && typeof window.__mgpAPI.undo === 'function') ? window.__mgpAPI.undo() : { ok: false }; }
@@ -472,24 +468,27 @@ const MPP = (() => {
     clearTimeout(panelToastTimer);
     panelToastTimer = setTimeout(() => t.classList.remove('show'), opts && opts.action ? 5000 : 2400);
   }
-  // ─── 标题圆点：点一下在网页里撒芒果（2 秒，全屏覆盖页面）───────
+  // ─── 标题圆点：切换亮色 / 暗色（悬停变成太阳 / 月亮；只有圆点可点，标题文字不触发）───
   let lastRecCount = null;   // 上次记录数（新记录时圆点脉冲）
-  function eggMango() {
-    execInPage(fnMangoRain).then(ok => {
-      if (!ok) panelToast('当前页面无法播放彩蛋（请先打开视频页）');
-    }).catch(() => panelToast('当前页面无法播放彩蛋（请先打开视频页）'));
+  function syncThemeDot(theme) {
+    const d = document.getElementById('brand-dot');
+    if (!d) return;
+    const light = theme === 'light';
+    d.title = light ? '切换到暗色模式' : '切换到亮色模式';
+    d.setAttribute('aria-label', d.title);
   }
-  function bindBrandEgg() {
-    document.querySelectorAll('.brand').forEach(b => {
-      b.style.cursor = 'pointer';
-      b.setAttribute('role', 'button');
-      b.setAttribute('tabindex', '0');
-      b.title = '点我，在网页里撒一把芒果';
-      b.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); eggMango(); });
-      b.addEventListener('keydown', e => {
-        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); eggMango(); }
-      });
+  function bindBrandTheme() {
+    const d = document.getElementById('brand-dot');
+    if (!d) return;
+    d.addEventListener('click', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      const cur = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+      const theme = cur === 'light' ? 'dark' : 'light';
+      applyTheme(theme);
+      try { chrome.runtime.sendMessage({ type: 'saveSettings', patch: { theme: theme } }).catch(() => { }); } catch (err) { }
     });
+    syncThemeDot(document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
   }
   function brandBump() {
     document.querySelectorAll('.brand').forEach(b => {
@@ -707,7 +706,7 @@ const MPP = (() => {
     els.togBar = $(cfg.togBar);
     els.togDanmu = $(cfg.togDanmu);
     els.togAll = $(cfg.togAll);
-    els.togTheme = $(cfg.togTheme);
+    els.togAds = $(cfg.togAds);
     els.setRowAll = $(cfg.setRowAll);
     els.btnWebFs = $(cfg.btnWebFs);
     els.btnHelp = $(cfg.btnHelp);
@@ -730,7 +729,7 @@ const MPP = (() => {
     els.histExport = $(cfg.histExport);
     els.histClear = $(cfg.histClear);
     els.histSort = $('#hist-sort');
-    bindBrandEgg();
+    bindBrandTheme();
     els.btnMatchNotes = document.getElementById('btn-match-notes');
     if (els.btnMatchNotes) els.btnMatchNotes.addEventListener('click', matchClipNotes);
     // 历史索引 / 导入明细变化时自动刷新（不再靠固定轮询去发现）
@@ -1037,6 +1036,9 @@ const MPP = (() => {
 
   function render() {
     const restoreScroll = anchorScroll();
+    // 列表刷新前先记下「当前渲染序号 → 记录指纹」：刷新后页面可能插入/删除了更早的记录，
+    // 勾选（sel 存的是序号）必须跟着原记录走，否则批量会作用到别的记录上
+    const prevFp = { mk: new Map(renderFp.mk), io: new Map(renderFp.io) };
     updateSearchBar();
     els.mkList.classList.add('cards');
     if (els.ioList === els.mkList) {
@@ -1047,6 +1049,7 @@ const MPP = (() => {
       renderMarks(els.mkList);
       renderIO(els.ioList);
     }
+    remapSel(prevFp);
     updateSel();
     if (els.btnMatchNotes) {
       const hasTabs = !!document.getElementById('tabs');
@@ -1054,6 +1057,23 @@ const MPP = (() => {
     }
     restoreScroll();
     if (batchHi) paintBatchHi();   // 列表重建后保持批量高亮
+  }
+
+  // 勾选跟随记录：按刷新前后的渲染指纹把 sel 里的旧序号重映射到新序号
+  function remapSel(prevFp) {
+    ['mk', 'io'].forEach(type => {
+      const set = sel[type];
+      if (!set || !set.size) return;
+      const idxOf = new Map();
+      renderFp[type].forEach((fp, i) => { if (fp) idxOf.set(fp, i); });
+      const next = new Set();
+      set.forEach(i => {
+        const fp = prevFp[type].get(i);
+        if (fp && idxOf.has(fp)) next.add(idxOf.get(fp));
+        else next.add(i);   // 没有旧指纹（过滤 / 首次渲染）：保持原序号
+      });
+      sel[type] = next;
+    });
   }
 
   function setTab(t) {
@@ -1532,9 +1552,10 @@ const MPP = (() => {
 
   // 组装批量条目：先刷新一次记录（避免用到轮询前的旧数据），再按渲染时指纹校正序号。
   // 每条都带上 note / tc —— 页面端据此命名，不再靠「时刻 ±0.02s 匹配备注」这套易失效的逻辑。
-  function buildBatchItems(isShot, idxs) {
-    // 复制一份：load() 会重新渲染列表并 clear() 掉 renderFp，直接用引用会拿到刷新后的映射
-    const fpMap = new Map(isShot ? renderFp.mk : renderFp.io);
+  function buildBatchItems(isShot, idxs, fpSnap) {
+    // 指纹必须在「按下 S/R 的那一刻」取（由调用方传入）：确认弹窗期间页面可能插入/删除记录，
+    // 等 build 时再取 renderFp 就会拿到刷新后的映射，批量会作用到别的记录上
+    const fpMap = fpSnap || new Map(isShot ? renderFp.mk : renderFp.io);
     return load(true).catch(() => { }).then(() => {
       const items = [];
       let lost = 0;
@@ -1583,6 +1604,8 @@ const MPP = (() => {
       // 批量截图只对标记点生效；批量录制只对片段生效（另一类勾选不参与）
       const kindName = isShot ? '标记点' : '片段';
       const idxs = isShot ? [...sel.mk].sort((a, b) => a - b) : [...sel.io].sort((a, b) => a - b);
+      // 此刻的渲染指纹快照（批量时用它定位记录，不受之后刷新影响）
+      const fpSnap = new Map(isShot ? renderFp.mk : renderFp.io);
       if (!idxs.length) {
         if (!sel.mk.size && !sel.io.size) return;   // 完全未勾选：不拦截按键
         e.preventDefault();
@@ -1607,7 +1630,7 @@ const MPP = (() => {
           if (els.pageTitle) { els.pageTitle.textContent = t; els.pageTitle.title = t; els.pageTitle.hidden = false; }
           execInPage(fnSetTitle, [t]).catch(() => { });
         }
-        buildBatchItems(isShot, idxs).then(built => {
+        buildBatchItems(isShot, idxs, fpSnap).then(built => {
           const items = built.items;
           if (!items.length) { panelToast('选中的' + kindName + '没有可用时间码'); return; }
           if (built.lost) panelToast(built.lost + ' 条已失效，跳过');
@@ -2353,11 +2376,9 @@ const MPP = (() => {
               '<div class="qc-file" hidden></div>' +
             '</div>' +
             '<div class="qc-paste">' +
-              '<button type="button" class="qc-paste-toggle">也可以粘贴文本导入</button>' +
+              '<button type="button" class="qc-paste-toggle">粘贴文本导入</button>' +
               '<div class="qc-paste-box" hidden>' +
                 '<textarea class="qc-paste-area" spellcheck="false" placeholder="每行一条：备注 + 时间码，例如&#10;片头：000000&#10;妙可蓝多解字空1: 00003006"></textarea>' +
-                '<div class="qc-paste-row"><span class="qc-paste-hint">支持「说明：时间码」「说明 时间码」等写法；8 位 HHMMSSFF / 6 位紧凑写法都认</span>' +
-                '<button type="button" class="qc-paste-go">识别并导入</button></div>' +
               '</div>' +
             '</div>' +
             '</div>' +
@@ -2579,13 +2600,13 @@ const MPP = (() => {
       pasteToggle.addEventListener('click', e => {
         e.stopPropagation();
         pasteBox.hidden = !pasteBox.hidden;
-        pasteToggle.textContent = pasteBox.hidden ? '也可以粘贴文本导入' : '收起文本';
+        pasteToggle.textContent = pasteBox.hidden ? '粘贴文本导入' : '收起文本';
         if (!pasteBox.hidden && pasteArea) { try { pasteArea.focus(); } catch (err) { } }
       });
-      m.querySelector('.qc-paste-go').addEventListener('click', e => {
-        e.stopPropagation();
+      // 点「下一步」时才解析文本（识别并导入就是下一步）
+      const parsePasteText = () => {
         const text = String(pasteArea.value || '').trim();
-        if (!text) { panelToast('先粘贴文本'); return; }
+        if (!text) { panelToast('先粘贴文本'); return false; }
         const rows = text.split(/\r?\n/).map(l => [l.trim()]).filter(r => r[0]);
         let r2 = null;
         try { r2 = QcImport.parse([{ name: '粘贴文本', rows: rows }], { fps: meta.fps, duration: meta.duration }); } catch (err) { r2 = null; }
@@ -2610,7 +2631,8 @@ const MPP = (() => {
         noticeEl.hidden = true;
         stage = 3;
         refresh();
-      });
+        return true;
+      };
       m.querySelector('.qc-choose').addEventListener('click', e => { e.stopPropagation(); picker.click(); });
       dropEl.addEventListener('click', e => {
         if (e.target && e.target.closest('.qc-choose')) return;
@@ -2723,6 +2745,8 @@ const MPP = (() => {
       const goNext = () => {
         if (busy) return;
         if (stage === 1) {
+          // 粘贴文本：点「下一步」= 识别并导入（进入确认清单）
+          if (pasteBox && !pasteBox.hidden) { parsePasteText(); return; }
           if (!fileNames.length) { picker.click(); return; }   // 还没选文件 → 直接开选择框
           if (!cands.length) { panelToast('表格里没识别到时间码'); return; }
           stage = cands.length === 1 ? 3 : 2;
@@ -3371,6 +3395,7 @@ const MPP = (() => {
   // ─── 设置菜单 ───────────────────────────────
   function applyTheme(theme) {
     document.documentElement.dataset.theme = theme === 'light' ? 'light' : 'dark';
+    try { syncThemeDot(theme === 'light' ? 'light' : 'dark'); } catch (e) { }
   }
 
   function bindSettings() {
@@ -3393,8 +3418,8 @@ const MPP = (() => {
       if (els.togBar) els.togBar.checked = s.barEnabled !== false;
       if (els.togDanmu) els.togDanmu.checked = s.danmuBlock !== false;
       if (els.togPip) els.togPip.checked = s.pipRecord === true;
-      if (els.togTheme) els.togTheme.checked = s.theme === 'light';
-    if (els.togRecHigh) els.togRecHigh.checked = s.recHigh === true;
+      if (els.togAds) els.togAds.checked = s.adOverlay !== false;
+      if (els.togRecHigh) els.togRecHigh.checked = s.recHigh === true;
       applyTheme(s.theme);
     });
     // 直播模式：状态在页面端（不落盘、直播页默认开），所以从页面读当前值来回显开关；
@@ -3410,6 +3435,7 @@ const MPP = (() => {
     const savePatch = patch => chrome.runtime.sendMessage({ type: 'saveSettings', patch }).catch(() => { });
     if (els.togAvoid) els.togAvoid.addEventListener('change', e => savePatch({ avoidTimecode: e.target.checked }));
     if (els.togPip) els.togPip.addEventListener('change', e => savePatch({ pipRecord: e.target.checked }));
+    if (els.togAds) els.togAds.addEventListener('change', e => savePatch({ adOverlay: e.target.checked }));
     if (els.togBar) els.togBar.addEventListener('change', e => savePatch({ barEnabled: e.target.checked }));
     // 直播模式：只改页面状态，不写设置（默认关闭 / 每次手动开；直播页默认开）
     if (els.togRt) els.togRt.addEventListener('change', e => {
@@ -3475,11 +3501,6 @@ const MPP = (() => {
     if (els.togRecHigh) els.togRecHigh.addEventListener('change', e => {
       savePatch({ recHigh: e.target.checked });
       panelToast(e.target.checked ? '录制改用 H.264 High（失败会自动改用 WebM）' : '录制使用 H.264 Baseline');
-    });
-    if (els.togTheme) els.togTheme.addEventListener('change', e => {
-      const theme = e.target.checked ? 'light' : 'dark';
-      applyTheme(theme);   // 立即应用，视觉即时反馈
-      savePatch({ theme });
     });
     chrome.runtime.sendMessage({ type: 'pushSettings' }).catch(() => { });
   }

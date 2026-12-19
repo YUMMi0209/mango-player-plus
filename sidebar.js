@@ -29,7 +29,7 @@
   togRt: '#tog-rt',
     togDanmu: '#tog-danmu',
     togAll: '#tog-all',
-    togTheme: '#tog-theme',
+    togAds: '#tog-ads',
     setRowAll: '#set-row-all',
     btnWebFs: '#btn-webfs',
     btnHelp: '#btn-help',

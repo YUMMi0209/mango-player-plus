@@ -498,18 +498,7 @@
 .b-in{background:#3498db;color:#fff}
 .b-ot{background:#2ecc71;color:#fff}
 .b-mk{background:#f39c12;color:#000}
-	/* Timecode custom tooltip */
 #mgp-tc{position:relative}
-	#mgp-tc::after{
-	  content:'单击编辑 · 双击复制';position:absolute;top:calc(100% + 8px);left:50%;transform:translateX(-50%);
-	  background:rgba(17,17,20,.92);color:#fff;padding:7px 10px;border-radius:999px;
-	  font-size:11.5px;font-weight:500;line-height:1;font-family:"Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif;
-	  white-space:nowrap;pointer-events:none;opacity:0;transition:opacity .18s;
-	  border:1px solid rgba(255,255,255,.12);letter-spacing:0;
-	}
-	#mgp-tc:hover::after{opacity:1}
-	/* 右键时间码：输入跳转弹窗（输入时隐藏“复制”提示气泡） */
-	#mgp-tc.seek-open::after{display:none}
 	#mgp-seek{
 	  position:absolute;top:calc(100% + 8px);left:50%;transform:translateX(-50%);
 	  z-index:2147483647;display:flex;flex-direction:column;align-items:stretch;gap:6px;
@@ -1961,7 +1950,6 @@
     c.width = video.videoWidth; c.height = video.videoHeight;
     try {
       c.getContext('2d').drawImage(video, 0, 0);
-      drawAdOverlays(c.getContext('2d'), c.width, c.height);   // 标注截图的底图也带角标
       c.getContext('2d').getImageData(0, 0, 1, 1);   // 受保护内容会在此抛错
     } catch (e) { cb(null, c, 'protect'); return; }
     const est = dispTime();
@@ -1986,11 +1974,45 @@
     calibrateToFrozen(sig, done);
     setTimeout(() => done(null), deadlineMs || 8000);
   }
-  // ─── 广告角标等悬浮层：截图 / 录制时一并合成 ───────────
-  // 站点把角标（如 <img class="adsdk_image as_animate-float">）画成 DOM 覆盖层，不在 video 画面里，
-  // drawImage(video) 取不到它。这里按它在屏幕上的位置，把它合成到画布上。
+  // ─── 悬浮在视频上的广告元素：截图 / 网页全屏要带上（暂停广告除外）；录制作暂不支持 ───
+  // 站点把广告（如 <img class="adsdk_image as_animate-float">）画成 DOM 覆盖层，不在 video 画面里，
+  // drawImage(video) 取不到它。识别规则：
+  //   1) 已知角标 class（adsdk_image / as_animate-float 等）
+  //   2) class / id / data-ad 里带 ad / ads / advert / adsdk / guanggao / 广告 等词的浮层
+  // 且必须：可见、浮起来（fixed / absolute / 有 z-index）、与视频显示区相交、
+  //         面积不接近整块画面（那是播放器或遮罩）、不属于暂停广告。
   const AD_OVERLAY_SEL = 'img.adsdk_image, img.as_animate-float, .adsdk_image, .as_animate-float';
+  const AD_WORDS = ['ad', 'ads', 'advert', 'adverts', 'advertisement', 'adsdk', 'promo', 'guanggao', 'as_animate-float', '广告'];
+  const PAUSE_RE = /pause|暂停|paused/i;
   const adImgCache = new Map();
+  function adOverlaySettingOn() {
+    const s = window.__mgpSettings || {};
+    return s.adOverlay !== false;
+  }
+  function adElText(el) {
+    try {
+      return (((el.getAttribute && el.getAttribute('class')) || '') + ' ' +
+        (el.id || '') + ' ' + ((el.getAttribute && el.getAttribute('data-ad')) || '')).toLowerCase();
+    } catch (e) { return ''; }
+  }
+  function adHasWord(text) {
+    if (!text) return false;
+    if (/adsdk|advert|guanggao|as_animate/.test(text)) return true;
+    const toks = text.split(/[\s_-]+/).filter(Boolean);
+    return toks.some(t => AD_WORDS.indexOf(t) >= 0 || /^ads?\d*$/.test(t));
+  }
+  function isPauseAdEl(el) {
+    try {
+      let n = el, d = 0;
+      while (n && n.nodeType === 1 && d < 8) {
+        const t = adElText(n);
+        if (PAUSE_RE.test(t)) return true;   // 在暂停广告层里：不要
+        if (!n.contains(el)) break;
+        n = n.parentElement; d++;
+      }
+    } catch (e) { }
+    return false;
+  }
   function videoContentBoxForAd() {
     const r = video.getBoundingClientRect();
     const vw = video.videoWidth, vh = video.videoHeight;
@@ -2002,25 +2024,49 @@
     const w = vw * scale, h = vh * scale;
     return { left: r.left + (r.width - w) / 2, top: r.top + (r.height - h) / 2, width: w, height: h };
   }
-  function adOverlayList() {
-    const out = [];
+  function adCandidatePush(list, seen, el, vs) {
+    if (!el || el.nodeType !== 1 || seen.has(el)) return;
+    seen.add(el);
     try {
-      document.querySelectorAll(AD_OVERLAY_SEL).forEach(el => {
-        let cs = null;
-        try { cs = getComputedStyle(el); } catch (e) { return; }
-        if (!cs || cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return;
-        if (parseFloat(cs.opacity || '1') <= 0.01) return;
-        const r = el.getBoundingClientRect();
-        if (r.width < 2 || r.height < 2) return;
-        out.push({ el: el, r: r });
+      if (el === video || el.tagName === 'VIDEO' || (el.contains && el.contains(video))) return;
+      const cs = getComputedStyle(el);
+      if (!cs || cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return;
+      if (parseFloat(cs.opacity || '1') <= 0.01) return;
+      const r = el.getBoundingClientRect();
+      if (r.width < 6 || r.height < 6) return;
+      if (!(vs.width > 0 && vs.height > 0)) return;
+      const ix = Math.max(0, Math.min(r.right, vs.left + vs.width) - Math.max(r.left, vs.left));
+      const iy = Math.max(0, Math.min(r.bottom, vs.top + vs.height) - Math.max(r.top, vs.top));
+      if (ix <= 0 || iy <= 0) return;
+      if (ix * iy < Math.min(r.width * r.height, vs.width * vs.height) * 0.25) return;
+      if (r.width * r.height > vs.width * vs.height * 0.72) return;   // 整块画面 = 播放器 / 遮罩
+      if (cs.position !== 'fixed' && cs.position !== 'absolute' && cs.zIndex === 'auto') return;
+      if (isPauseAdEl(el)) return;
+      list.push({ el: el, r: r });
+    } catch (e) { }
+  }
+  function adOverlayList(root, force) {
+    const list = [];
+    if (!video || (!force && !adOverlaySettingOn())) return list;
+    const vs = videoContentBoxForAd();
+    const seen = new Set();
+    const scope = (root && root.querySelectorAll) ? root : document;
+    try {
+      if (root && root.nodeType === 1) {
+        const t = adElText(root);
+        if (adHasWord(t) || (root.matches && root.matches(AD_OVERLAY_SEL))) adCandidatePush(list, seen, root, vs);
+      }
+      scope.querySelectorAll(AD_OVERLAY_SEL).forEach(el => adCandidatePush(list, seen, el, vs));
+      scope.querySelectorAll('[class], [id], ins, [data-ad]').forEach(el => {
+        if (seen.has(el)) return;
+        if (adHasWord(adElText(el))) adCandidatePush(list, seen, el, vs);
       });
     } catch (e) { }
-    return out;
+    // 只保留最外层：父子都命中时只取外层，避免同一个角标被画两遍
+    return list.filter(item => !list.some(o => o !== item && o.el.contains(item.el)));
   }
-  function adImageFor(el) {
+  function adBgImage(el) {
     try {
-      const img = el.tagName === 'IMG' ? el : (el.querySelector ? el.querySelector('img') : null);
-      if (img && img.complete && img.naturalWidth > 0) return img;
       const bg = getComputedStyle(el).backgroundImage || '';
       const m = /url\(["']?(.*?)["']?\)/.exec(bg);
       if (!m || !m[1]) return null;
@@ -2030,32 +2076,48 @@
       return (im.complete && im.naturalWidth > 0) ? im : null;
     } catch (e) { return null; }
   }
-  function drawAdOverlays(ctx, cw, ch) {
+  function drawAdOverlays(ctx, cw, ch, force) {
     try {
-      if (!video || !ctx || !cw || !ch) return;
-      const list = adOverlayList();
+      if (!ctx || !cw || !ch) return;
+      const list = adOverlayList(null, force);
       if (!list.length) return;
       const vs = videoContentBoxForAd();
       if (!(vs.width > 0 && vs.height > 0)) return;
       const kx = cw / vs.width, ky = ch / vs.height;
-      list.forEach(item => {
-        const img = adImageFor(item.el);
-        if (!img) return;
-        const r = item.r;
+      const drawAt = (img, r, el) => {
+        if (!img || !r) return;
         const x = (r.left - vs.left) * kx, y = (r.top - vs.top) * ky;
         const w = r.width * kx, h = r.height * ky;
+        if (w < 1 || h < 1) return;
         if (x + w <= 0 || y + h <= 0 || x >= cw || y >= ch) return;
         try {
           ctx.save();
           let op = 1;
-          try { op = parseFloat(getComputedStyle(item.el).opacity || '1'); } catch (e) { }
+          try { op = parseFloat(getComputedStyle(el).opacity || '1'); } catch (e) { }
           ctx.globalAlpha = Math.max(0, Math.min(1, isFinite(op) ? op : 1));
           ctx.drawImage(img, x, y, w, h);
           ctx.restore();
         } catch (e) { }
+      };
+      list.forEach(item => {
+        const el = item.el;
+        let drew = false;
+        try {
+          const imgs = el.tagName === 'IMG' ? [el] : [...el.querySelectorAll('img')];
+          imgs.forEach(im => {
+            if (!im.complete || !im.naturalWidth) return;
+            drawAt(im, im.getBoundingClientRect(), im);
+            drew = true;
+          });
+        } catch (e) { }
+        if (!drew) {
+          const bg = adBgImage(el);
+          if (bg) drawAt(bg, item.r, el);
+        }
       });
     } catch (e) { }
   }
+
 
   // 截图：**不暂停播放**，直接取当前上屏画面（S = 下载 + 复制；C = 只复制）。
   // 时间码取当前读数（v3.9 起 1x 下与画面同帧），所以边看边连拍不打断播放；
@@ -2515,7 +2577,10 @@
     const bar = qs('#mgp-bar'); if (bar) bar.classList.add('recording');
     // Add red border around video
     if (video) video.classList.add('mgp-rec-border');
-    mgpToast(atIn ? '从入点录制 → 到出点自动停止' : '录制开始', true);
+    // 录制作暂不支持在线广告：检测到悬浮广告时在开始录制时提示一下
+    let hasAdNow = false;
+    try { hasAdNow = adOverlayList().length > 0; } catch (e) { }
+    mgpToast((atIn ? '从入点录制 → 到出点自动停止' : '录制开始') + (hasAdNow ? '（暂不支持在线广告）' : ''), true);
     if (video.paused) video.play().catch(()=>{});
     video.addEventListener('seeking', onSeekBlock, true);
     // 画中画保持录制（需用户手势）：页面切后台后视频在 PiP 窗口继续渲染，录制画面不冻结
@@ -2826,7 +2891,6 @@
           // 只补偿色度收缩（见 REC_SAT_FIX 说明）：不动亮度/黑白，避免再出现「发灰」
           recCtx.filter = REC_SAT_FIX;
           recCtx.drawImage(video, 0, 0, recCanvas.width, recCanvas.height);
-          drawAdOverlays(recCtx, recCanvas.width, recCanvas.height);   // 录制的每一帧也合成角标
           ok = true;
         }
       } catch (e) { /* protected content or hidden video */ }
@@ -3101,8 +3165,39 @@
       // 控制栏原位置：网页全屏期间把它挪到 <body> 末尾。站点视频容器常自带层叠上下文，
       // 控制栏留在里面时，挂在 <body> 上的颜色查找表画布会把时间码 / 进度条 / 侧边按钮整块盖住
       wParent: wrapper ? wrapper.parentNode : null, wNext: wrapper ? wrapper.nextSibling : null,
-      hidden: []
+      hidden: [],
+      ads: []      // 悬浮广告：全屏时单独抬到视频之上，退出时原样放回
     };
+    // 把广告元素抬到 <body> 下、按原屏幕位置固定、盖在视频之上（z-index 高于视频 2147483000，低于控制栏）
+    const liftAd = el => {
+      try {
+        if (!webFsSaved || !el || !el.isConnected) return;
+        if (el.dataset && el.dataset.mgpFsAd === '1') return;
+        const cs = getComputedStyle(el);
+        if (!cs || cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return;
+        if (parseFloat(cs.opacity || '1') <= 0.01) return;
+        const r = el.getBoundingClientRect();
+        if (r.width < 2 || r.height < 2) return;
+        webFsSaved.ads.push({ el: el, style: el.getAttribute('style') || '', parent: el.parentNode, next: el.nextSibling });
+        if (el.dataset) el.dataset.mgpFsAd = '1';
+        el.style.setProperty('position', 'fixed', 'important');
+        el.style.setProperty('left', r.left + 'px', 'important');
+        el.style.setProperty('top', r.top + 'px', 'important');
+        el.style.setProperty('width', r.width + 'px', 'important');
+        el.style.setProperty('height', r.height + 'px', 'important');
+        el.style.setProperty('margin', '0', 'important');
+        el.style.setProperty('z-index', '2147483002', 'important');
+        el.style.setProperty('display', 'block', 'important');
+        el.style.setProperty('visibility', 'visible', 'important');
+        el.style.setProperty('opacity', '1', 'important');
+        el.style.setProperty('pointer-events', 'none', 'important');
+        document.body.appendChild(el);
+      } catch (e) { }
+    };
+    // 进全屏前先收集并抬起广告（隐藏前要量到它们的真实位置）
+    try {
+      adOverlayList().forEach(a => liftAd(a.el));
+    } catch (e) { }
     // 隐藏除视频与扩展控制栏外的所有页面元素：遍历整棵 DOM 树，
     // 含视频祖先链内的兄弟与任意嵌套层级的非视频元素（播放器 UI / 标题悬浮层 / 导航等）
     const hideTree = root => {
@@ -3113,7 +3208,8 @@
         if (!el || el.nodeType !== 1) continue;
         // 扩展控制栏、Toast 提示、标注截图窗口、颜色查找表画布不隐藏（全屏中这些要正常显示）
         if (el === v || el === wrapper || el.id === 'mgp-toast-ext' || el.id === 'mgp-ann-mask' ||
-          (el.classList && el.classList.contains('mgp-lut-canvas'))) continue;
+          (el.classList && el.classList.contains('mgp-lut-canvas')) ||
+          (el.dataset && el.dataset.mgpFsAd === '1')) continue;
         if (el.contains(v)) { [...el.children].forEach(c => stack.push(c)); continue; }
         webFsSaved.hidden.push({ t: el, orig: el.style.display });
         el.style.display = 'none';
@@ -3122,7 +3218,14 @@
     hideTree(document.body);
     // 兜底：全屏期间动态插入的非视频元素（如播放器标题悬浮层）自动隐藏
     webFsSaved.observer = new MutationObserver(muts => {
-      muts.forEach(m => (m.addedNodes || []).forEach(n => { if (n.nodeType === 1) hideTree(n); }));
+      muts.forEach(m => (m.addedNodes || []).forEach(n => {
+        if (n.nodeType !== 1) return;
+        // 全屏期间新插入的网页角标：先抬起来再隐藏其余元素
+        try {
+          adOverlayList(n).forEach(a => liftAd(a.el));
+        } catch (e) { }
+        hideTree(n);
+      }));
     });
     webFsSaved.observer.observe(document.body, { childList: true, subtree: true });
     v.style.cssText =
@@ -3172,6 +3275,17 @@
         }
       }
       (webFsSaved.hidden || []).forEach(h => { if (h.t) h.t.style.display = h.orig; });
+      // 网页角标放回原容器并还原内联样式
+      (webFsSaved.ads || []).forEach(a => {
+        try {
+          const el = a.el;
+          if (!el) return;
+          const par = a.parent;
+          if (par && par.isConnected) par.insertBefore(el, (a.next && a.next.parentNode === par) ? a.next : null);
+          el.setAttribute('style', a.style);
+          if (el.dataset) delete el.dataset.mgpFsAd;
+        } catch (e) { }
+      });
       // 断开隐藏兜底 observer（防泄漏与退出后误隐藏）
       if (webFsSaved.observer) { try { webFsSaved.observer.disconnect(); } catch (e) { } }
     }
@@ -3498,6 +3612,9 @@
   let annWasPlaying = false;     // 打开标注窗口前视频是否在播（关闭时恢复）
   let annFileName = '';
   let annShowTC = false;   // 是否在截图右上角嵌入当前画面时间码（设置记忆，默认关）
+  let annShowAds = true;   // 标注截图里是否带在线广告（界面开关，默认开；检测到广告才显示）
+  let annHasAds = false;   // 打开标注窗口时是否检测到在线广告
+  let annResize = null;    // 调整大小中：{ idx, handle, from, orig, bbox, moved }
   let annTC = '';          // 嵌入的时间码文本（进入标注时捕获，HH:MM:SS:FF）
   let lastCaptureTC = '';  // 最近一次截图解析出的时间码（诊断用）
   let annShotSec = 0;      // 标注截图对应的视频时间（校准后更新）
@@ -3604,6 +3721,10 @@
     const ctx = annCtx, c = annCanvas;
     ctx.clearRect(0, 0, c.width, c.height);
     ctx.drawImage(annSource, 0, 0);
+    // 在线广告：放在底图之上、标注之下；标注窗口里可用「在线广告」开关临时关掉
+    if (annHasAds && annShowAds) {
+      try { drawAdOverlays(ctx, c.width, c.height, true); } catch (e) { }
+    }
     const lw = Math.max(3, Math.round(c.width / 300));   // 矩形线宽随分辨率
     for (const a of annAnnots) {
       if (a.type === 'rect') {
@@ -3834,13 +3955,77 @@
     ctx.strokeStyle = ANN_SEL;
     ctx.strokeRect(x, y, w, h);
     ctx.setLineDash([]);
-    // 四角实心小方块，强调「已选中」
-    const s2 = Math.max(5, lw * 3);
+    // 8 个手柄（四角 + 四边中点）：拖动可调整大小
+    const s2 = Math.max(6, lw * 3.2);
     ctx.fillStyle = ANN_SEL;
-    [[x, y], [x + w, y], [x, y + h], [x + w, y + h]].forEach(([cx, cy]) => {
-      ctx.fillRect(cx - s2 / 2, cy - s2 / 2, s2, s2);
+    annHandlePoints(b.x, b.y, b.w, b.h).forEach(hp => {
+      ctx.fillRect(hp.x - s2 / 2, hp.y - s2 / 2, s2, s2);
+    });
+    ctx.fillStyle = '#ffffff';
+    annHandlePoints(b.x, b.y, b.w, b.h).forEach(hp => {
+      ctx.fillRect(hp.x - s2 / 4, hp.y - s2 / 4, s2 / 2, s2 / 2);
     });
     ctx.restore();
+  }
+  // 选中框 8 个手柄位置（图像坐标）：nw n ne e se s sw w
+  function annHandlePoints(x, y, w, h) {
+    return [
+      { k: 'nw', x: x, y: y }, { k: 'n', x: x + w / 2, y: y }, { k: 'ne', x: x + w, y: y },
+      { k: 'e', x: x + w, y: y + h / 2 }, { k: 'se', x: x + w, y: y + h },
+      { k: 's', x: x + w / 2, y: y + h }, { k: 'sw', x: x, y: y + h }, { k: 'w', x: x, y: y + h / 2 }
+    ];
+  }
+  // 指针是否落在当前选中标注的手柄上（返回手柄名，没有则 null）
+  function annHandleAt(p) {
+    if (annSel < 0 || !annAnnots[annSel]) return null;
+    const b = annBounds(annAnnots[annSel]);
+    if (!b) return null;
+    const slop = Math.max(7, Math.round(((annSource && annSource.width) || 1280) / 220));
+    let best = null, bestD = slop;
+    annHandlePoints(b.x, b.y, b.w, b.h).forEach(hp => {
+      const d = Math.hypot(p.x - hp.x, p.y - hp.y);
+      if (d <= bestD) { bestD = d; best = hp.k; }
+    });
+    return best;
+  }
+  // 应用缩放：按手柄方向调整包围盒，再写回标注几何
+  function annApplyResize(rs, p) {
+    const a = annAnnots[rs.idx];
+    if (!a) return;
+    const W = (annCanvas && annCanvas.width) || 99999, H = (annCanvas && annCanvas.height) || 99999;
+    const MIN = Math.max(12, Math.round(W / 80));
+    const b = rs.bbox;
+    let dx = p.x - rs.from.x, dy = p.y - rs.from.y;
+    let nx = b.x, ny = b.y, nw = b.w, nh = b.h;
+    const right = b.x + b.w, bottom = b.y + b.h;
+    if (rs.handle.indexOf('w') >= 0) { nx = Math.min(Math.max(0, b.x + dx), right - MIN); nw = right - nx; }
+    if (rs.handle.indexOf('e') >= 0) { nw = Math.max(MIN, Math.min(W - b.x, b.w + dx)); }
+    if (rs.handle.indexOf('n') >= 0) { ny = Math.min(Math.max(0, b.y + dy), bottom - MIN); nh = bottom - ny; }
+    if (rs.handle.indexOf('s') >= 0) { nh = Math.max(MIN, Math.min(H - b.y, b.h + dy)); }
+    if (nw < MIN) nw = MIN;
+    if (nh < MIN) nh = MIN;
+    if (a.type === 'rect' || a.type === 'ellipse') {
+      a.x = nx; a.y = ny; a.w = nw; a.h = nh;
+      return;
+    }
+    if (a.type === 'stroke') {
+      const sx = nw / Math.max(1, b.w), sy = nh / Math.max(1, b.h);
+      a.pts = (rs.orig.pts || []).map(pt => ({
+        x: nx + (pt.x - b.x) * sx,
+        y: ny + (pt.y - b.y) * sy
+      }));
+      return;
+    }
+    if (a.type === 'text') {
+      // 文字按高度比例缩放字号（等比），再把包围盒左上角对齐到新的位置
+      const s = Math.max(0.25, Math.min(5, nh / Math.max(1, b.h)));
+      a.fs = Math.max(8, Math.round(rs.orig.fs * s));
+      const nb = annBounds(a);
+      if (nb) {
+        a.x += nx - nb.x;
+        a.y += ny - nb.y;
+      }
+    }
   }
   // 画一条笔画：圆头圆角 + 白色描边打底（亮/暗画面上都看得清）
   function annStrokePath(pts, color, w, alpha) {
@@ -4017,6 +4202,9 @@
       // 嵌入时间码：读取设置（background 推送的完整设置）
       const s = window.__mgpSettings || {};
       annShowTC = s.annotateTimecode === true;
+      // 检测在线广告（不受全局开关限制；全局关了默认就关，否则默认开）
+      try { annHasAds = adOverlayList(null, true).length > 0; } catch (e) { annHasAds = false; }
+      annShowAds = adOverlaySettingOn();
       const shotT = rtMarkTC(t0 == null ? dispTime() : t0);
       annShotSec = shotT;
       annTC = rtSnap || recTC(shotT);   // 标注右上角嵌入的时间码（直播模式下即系统时间）
@@ -4163,6 +4351,11 @@
           '<button type="button" class="ann-size" data-f="2" title="大">大</button>' +
         '</span>' +
         '<span class="ann-foot-grow"></span>' +
+        (annHasAds ? '<label class="ann-switch" title="把画面上的在线广告一起放进标注截图">' +
+          '<span class="ann-sw-label">在线广告</span>' +
+          '<input type="checkbox" id="ann-ads">' +
+          '<span class="ann-sw-track"></span>' +
+        '</label>' : '') +
         '<label class="ann-switch" title="在截图右上角嵌入当前画面时间码">' +
           '<span class="ann-sw-label">嵌入时间码</span>' +
           '<input type="checkbox" id="ann-tc">' +
@@ -4175,6 +4368,15 @@
     sr.appendChild(win);
     // 亮/暗色主题：初始应用 + 设置「亮色模式」切换时实时生效
     annApplyTheme();
+    // 在线广告开关（检测到广告才出现）：默认开，切换后立即重绘（只影响这张标注截图）
+    const adsBox = sr.querySelector('#ann-ads');
+    if (adsBox) {
+      adsBox.checked = annShowAds;
+      adsBox.addEventListener('change', () => {
+        annShowAds = adsBox.checked;
+        annRedraw();
+      });
+    }
     // 嵌入时间码开关：初始状态读设置（默认关闭），切换后立即重绘并持久化记忆
     const tcBox = sr.querySelector('#ann-tc');
     tcBox.checked = annShowTC;
@@ -4217,6 +4419,15 @@
       // 正在编辑文本：这一下只负责「完成当前输入」，不再新建文本框 / 画框 / 笔画
       if (annPendingText) { annCommitText(); return; }
       const p = annPos(e);
+      // 先看是否抓住了选中标注的缩放手柄
+      const handle = annHandleAt(p);
+      if (handle && annSel >= 0 && annAnnots[annSel]) {
+        const a = annAnnots[annSel];
+        annResize = { idx: annSel, handle: handle, from: p, orig: annClone(a), bbox: annBounds(a), moved: false };
+        try { canvas.setPointerCapture(e.pointerId); } catch (err) { }
+        annRedraw();
+        return;
+      }
       // 命中已有标注：选中它，并进入「拖动移动」准备（单击不动 = 只选中）
       const hitMove = annHitTest(p);
       if (hitMove >= 0) {
@@ -4241,6 +4452,15 @@
       try { canvas.setPointerCapture(e.pointerId); } catch (err) { }
     });
     canvas.addEventListener('pointermove', e => {
+      if (annResize) {
+        const p0 = annPos(e);
+        if (!annResize.moved && (Math.abs(p0.x - annResize.from.x) > 1 || Math.abs(p0.y - annResize.from.y) > 1)) annResize.moved = true;
+        if (annResize.moved) {
+          annApplyResize(annResize, p0);
+          annRedraw();
+        }
+        return;
+      }
       if (annMove) {
         const p0 = annPos(e);
         const dx = p0.x - annMove.from.x;
@@ -4272,12 +4492,29 @@
       annRedraw();
     });
     canvas.addEventListener('pointerup', e => {
+      if (annResize) {
+        const rs = annResize;
+        annResize = null;
+        try { canvas.releasePointerCapture(e.pointerId); } catch (err) { }
+        if (rs.moved) {
+          try { mgpToast('已调整标注大小', true); } catch (err) { }
+        }
+        annRedraw();
+        return;
+      }
       if (annMove) {
         const mv = annMove;
         annMove = null;
         try { canvas.releasePointerCapture(e.pointerId); } catch (err) { }
         if (mv.moved) {
-          try { mgpToast('已移动标注 · 双击文字可改内容', true); } catch (err) { }
+          try { mgpToast('已移动标注 · 单击文字可编辑 · 拖手柄可缩放', true); } catch (err) { }
+        } else {
+          // 文字：单击（没拖动）直接进入编辑；图形单击只是选中
+          const a = annAnnots[mv.idx];
+          if (a && a.type === 'text') {
+            annSel = mv.idx;
+            annStartText(annPos(e), mv.idx);
+          }
         }
         annRedraw();
         return;
@@ -4888,51 +5125,6 @@
     }
     return (idx != null && arr[idx]) ? idx : -1;
   }
-  // ─── 彩蛋：芒果雨（在网页里全屏播放 2 秒，不进面板、不弹 Toast）───
-  function mangoRain() {
-    try {
-      if (document.getElementById('mgp-mango')) return true;
-      if (!document.getElementById('mgp-mango-style')) {
-        const st = document.createElement('style');
-        st.id = 'mgp-mango-style';
-        st.textContent = '#mgp-mango{position:fixed;inset:0;z-index:2147483647;pointer-events:none;overflow:hidden;' +
-          'background:radial-gradient(120% 90% at 50% 96%,rgba(255,95,0,.18),rgba(255,95,0,.05) 42%,transparent 72%)}' +
-          '#mgp-mango i{position:absolute;left:var(--x);top:var(--y);font-size:var(--s);line-height:1;display:flex;' +
-          'align-items:center;justify-content:center;font-family:"Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif;' +
-          'filter:drop-shadow(0 4px 10px rgba(255,120,40,.45)) drop-shadow(0 0 16px rgba(255,95,0,.28));' +
-          'opacity:0;transform:translate(-50%,-50%) scale(.3);' +
-          'animation:mgpMangoFly var(--dur) cubic-bezier(.18,.72,.2,1) var(--delay) forwards}' +
-          '@keyframes mgpMangoFly{0%{opacity:0;transform:translate(-50%,-50%) scale(.25) rotate(0)}12%{opacity:1}' +
-          '100%{opacity:0;transform:translate(calc(-50% + var(--dx)),calc(-50% + var(--dy))) scale(1.1) rotate(var(--rot))}}';
-        document.head.appendChild(st);
-      }
-      const fx = document.createElement('div');
-      fx.id = 'mgp-mango';
-      const EMOJI = ['🥭', '🥭', '🥭', '🥭', '✨'];
-      for (let i = 0; i < 80; i++) {
-        const d = document.createElement('i');
-        const launch = Math.random() < 0.7;
-        const x = launch ? (10 + Math.random() * 80) : Math.random() * 100;
-        const y = launch ? (80 + Math.random() * 14) : (5 + Math.random() * 75);
-        const ang = launch ? (-Math.PI / 2) + (Math.random() - 0.5) * 1.6 : Math.random() * Math.PI * 2;
-        const dist = launch ? (220 + Math.random() * 520) : (140 + Math.random() * 380);
-        const grav = launch ? (0.4 + Math.random() * 0.6) : 0.2;
-        d.textContent = EMOJI[i % EMOJI.length];
-        d.style.cssText = '--x:' + x.toFixed(1) + '%;--y:' + y.toFixed(1) + '%;'
-          + '--dx:' + Math.round(Math.cos(ang) * dist) + 'px;'
-          + '--dy:' + Math.round(Math.sin(ang) * dist + dist * grav) + 'px;'
-          + '--s:' + Math.round(16 + Math.random() * 34) + 'px;'
-          + '--dur:' + (1.5 + Math.random() * 0.5).toFixed(2) + 's;'
-          + '--delay:' + (Math.random() * 0.4).toFixed(2) + 's;'
-          + '--rot:' + Math.round((Math.random() - 0.5) * 1080) + 'deg;';
-        fx.appendChild(d);
-      }
-      document.body.appendChild(fx);
-      setTimeout(() => { try { fx.remove(); } catch (e) { } }, 2100);
-      return true;
-    } catch (e) { return false; }
-  }
-  try { window.__mgpMangoRain = mangoRain; } catch (e) { }
   window.__mgpAPI = {
     getRealtime() { return rtOn(); },
     setRealtime(on) { return setRtTime(on); },
