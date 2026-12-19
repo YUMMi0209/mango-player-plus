@@ -1036,9 +1036,6 @@ const MPP = (() => {
 
   function render() {
     const restoreScroll = anchorScroll();
-    // 列表刷新前先记下「当前渲染序号 → 记录指纹」：刷新后页面可能插入/删除了更早的记录，
-    // 勾选（sel 存的是序号）必须跟着原记录走，否则批量会作用到别的记录上
-    const prevFp = { mk: new Map(renderFp.mk), io: new Map(renderFp.io) };
     updateSearchBar();
     els.mkList.classList.add('cards');
     if (els.ioList === els.mkList) {
@@ -1049,7 +1046,6 @@ const MPP = (() => {
       renderMarks(els.mkList);
       renderIO(els.ioList);
     }
-    remapSel(prevFp);
     updateSel();
     if (els.btnMatchNotes) {
       const hasTabs = !!document.getElementById('tabs');
@@ -1057,23 +1053,6 @@ const MPP = (() => {
     }
     restoreScroll();
     if (batchHi) paintBatchHi();   // 列表重建后保持批量高亮
-  }
-
-  // 勾选跟随记录：按刷新前后的渲染指纹把 sel 里的旧序号重映射到新序号
-  function remapSel(prevFp) {
-    ['mk', 'io'].forEach(type => {
-      const set = sel[type];
-      if (!set || !set.size) return;
-      const idxOf = new Map();
-      renderFp[type].forEach((fp, i) => { if (fp) idxOf.set(fp, i); });
-      const next = new Set();
-      set.forEach(i => {
-        const fp = prevFp[type].get(i);
-        if (fp && idxOf.has(fp)) next.add(idxOf.get(fp));
-        else next.add(i);   // 没有旧指纹（过滤 / 首次渲染）：保持原序号
-      });
-      sel[type] = next;
-    });
   }
 
   function setTab(t) {
@@ -3076,37 +3055,49 @@ const MPP = (() => {
     load(true);
   }
 
-  // ─── 片段备注 ← 区间内的标记备注（自动匹配，应用前弹窗确认）───
+  // ─── 备注自动匹配（双向，应用前弹窗确认）───
+  //   片段 ← 区间内标记的备注；标记 ← 覆盖它的片段备注；合并用 & 符号
+  function splitNoteParts(str) {
+    return String(str || '').split('&').map(x => x.trim()).filter(Boolean);
+  }
+  function mergeNotes(base, extras) {
+    const before = String(base || '').trim();
+    const parts = splitNoteParts(before);
+    (extras || []).forEach(x => {
+      const v = String(x || '').trim();
+      if (!v) return;
+      if (before.indexOf(v) >= 0) return;                    // 原文里已包含
+      if (parts.some(p => p === v || p.indexOf(v) >= 0)) return;
+      parts.push(v);
+    });
+    if (!parts.length) return before;
+    return parts.join(' & ');
+  }
   function proposeClipNotes() {
     const mk = (logs && logs.marks) || [];
     const io = (logs && logs.inOut) || [];
     const out = [];
+    // ① 片段 ← 区间内的标记
     io.forEach((u, i) => {
       const a = Number(u.inTime), b = Number(u.outTime);
       if (!isFinite(a) || !isFinite(b) || b < a) return;
       const inside = mk.filter(m => m && m.note && isFinite(m.time) && m.time >= a - 0.001 && m.time <= b + 0.001);
       if (!inside.length) return;
-      // 片段自己的备注 + 区间内标记的备注，依次合并且去重
-      const parts = [];
-      const push = str => {
-        const t = String(str || '').trim();
-        if (!t) return;
-        if (parts.some(p => p.indexOf(t) >= 0)) return;
-        // 已有某段包含新内容也视为重复
-        parts.push(t);
-      };
-      push(u.note);
       const before = String(u.note || '').trim();
-      inside.forEach(m => {
-        const t = String(m.note || '').trim();
-        if (!t) return;
-        if (before.indexOf(t) >= 0) return;
-        if (parts.some(p => p.indexOf(t) >= 0)) return;
-        parts.push(t);
-      });
-      const after = parts.join(' / ');
+      const after = mergeNotes(before, inside.map(m => m.note));
       if (after === before) return;
-      out.push({ i: i, tc: (u.inTC || '') + ' – ' + (u.outTC || ''), before: before, after: after });
+      out.push({ type: 'io', i: i, tc: (u.inTC || '') + ' – ' + (u.outTC || ''), before: before, after: after });
+    });
+    // ② 标记 ← 包含它的片段
+    mk.forEach((m, i) => {
+      if (!m || !isFinite(m.time)) return;
+      const covers = io.filter(u => u && u.note && isFinite(u.inTime) && isFinite(u.outTime) && u.outTime >= u.inTime
+        && m.time >= u.inTime - 0.001 && m.time <= u.outTime + 0.001);
+      if (!covers.length) return;
+      const before = String(m.note || '').trim();
+      const after = mergeNotes(before, covers.map(u => u.note));
+      if (after === before) return;
+      out.push({ type: 'mk', i: i, tc: m.tc || '', before: before, after: after });
     });
     return out;
   }
@@ -3119,8 +3110,8 @@ const MPP = (() => {
       m.className = 'mpp-mask';
       m.innerHTML =
         '<div class="mpp-modal wide match-modal">' +
-          '<div class="mpp-modal-title">自动匹配片段备注</div>' +
-          '<div class="mpp-modal-msg">有 ' + list.length + ' 条片段的区间包含带备注的标记点，将按下面合并备注：</div>' +
+          '<div class="mpp-modal-title">自动匹配备注</div>' +
+          '<div class="mpp-modal-msg">有 ' + list.length + ' 条备注可以互相匹配（多个备注用 & 合并），确认后写入：</div>' +
           '<div class="match-list">' + list.map(x =>
             '<div class="match-row"><span class="match-tc mono">' + esc(x.tc) + '</span>' +
             '<span class="match-before">' + (x.before ? esc(x.before) : '<i class="dim">（无备注）</i>') + '</span>' +
@@ -3143,19 +3134,19 @@ const MPP = (() => {
   }
   async function matchClipNotes() {
     const list = proposeClipNotes();
-    if (!list.length) { panelToast('没有需要匹配的片段备注'); return; }
+    if (!list.length) { panelToast('没有需要匹配的备注'); return; }
     const ok = await matchNotesDlg(list);
     if (!ok) return;
     let done = 0;
     for (const x of list) {
-      const u = logs.inOut[x.i];
-      if (!u) continue;
+      const rec = x.type === 'mk' ? logs.marks[x.i] : logs.inOut[x.i];
+      if (!rec) continue;
       try {
-        const ok2 = await execInPage(fnSetNote, ['io', x.i, x.after, fpOf('io', u)]);
+        const ok2 = await execInPage(fnSetNote, [x.type, x.i, x.after, fpOf(x.type, rec)]);
         if (ok2) done++;
       } catch (e) { }
     }
-    panelToast(done ? ('已匹配 ' + done + ' 条片段备注') : '匹配失败');
+    panelToast(done ? ('已匹配 ' + done + ' 条备注') : '匹配失败');
     if (done) load(true);
   }
 

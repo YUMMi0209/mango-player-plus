@@ -229,7 +229,7 @@ footer{margin:56px 0 0;padding:20px 0 48px;border-top:1px solid var(--line);colo
         <li><b>选择文件</b>：可一次拖多个；一个时间码都没识别到时会停在这一步提示原因。</li>
         <li><b>选择工作表</b>：只有一张表时自动跳过；<kbd>↑</kbd> <kbd>↓</kbd> 选择，<kbd>Enter</kbd> 下一步。</li>
         <li><b>确认导入</b>：清单里看到的就是将导入的内容，可直接改时间码和备注、删行或加行，再点「导入 N 条」。</li>
-        <li><b>片段备注自动匹配</b>：片段页签右上角「匹配备注」会把区间内含的标记点备注合并进片段备注（多个备注自动用 / 合并、已有备注不重复），**先弹窗列出每条改法，确认后才写入**。</li>
+        <li><b>备注自动匹配</b>：片段页签右上角「匹配备注」双向匹配 —— 片段区间内含的标记点备注合并进片段备注，包含该标记点的片段备注也会合并进标记备注（多个备注用 <b>&amp;</b> 连接、已有内容不重复），**先弹窗列出每条改法，确认后才写入**。</li>
       </ul>
     </li>
     <li><b>逐条跳转核对</b>在面板里点时间码跳过去看；不准的地方，停在正确的帧，用时间码右侧的 <b>↻</b> 按钮改成当前时间码。</li>
@@ -323,9 +323,10 @@ footer{margin:56px 0 0;padding:20px 0 48px;border-top:1px solid var(--line);colo
       <div class="krow"><span><kbd>Esc</kbd></span><span>取消输入 / 关闭窗口</span></div>
     </div>
     <div class="kgroup"><h4>顶部时间码</h4>
-      <div class="krow"><span>左键单击</span><span>输入时间码跳转</span></div>
+      <div class="krow"><span>左键单击</span><span>内联输入时间码（空白，输入后 Enter 跳转）</span></div>
       <div class="krow"><span>右键单击</span><span>复制紧凑时间码</span></div>
-      <div class="krow"><span>双击（左键 / 右键）</span><span>就地编辑当前时间码</span></div>
+      <div class="krow"><span>双击（左键 / 右键）</span><span>就地编辑当前时间码（预填原时间码）</span></div>
+      <div class="krow"><span>输入 / 编辑框</span><span>时间码居中显示，Enter 确认、Esc 取消</span></div>
     </div>
   </div>
 </section>

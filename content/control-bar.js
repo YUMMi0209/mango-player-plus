@@ -227,6 +227,14 @@
     window.__mgp_logs = logs;
     // 记录内容有变化才推进 savedAt（纯存档不推进）
     const sig = logsSignature();
+    // 别的标签页已经写入更新的版本、而本地这份没有改动：跟随最新，不覆盖（避免旧标签把删掉的记录写回来）
+    try {
+      const curEntry = readLogsMap()[logsKey || videoKey()];
+      if (curEntry && Number(curEntry.savedAt) > logsSavedAt && sig === logsSig) {
+        loadLogs();
+        return;
+      }
+    } catch (e) { }
     if (sig !== logsSig) { logsSig = sig; logsSavedAt = Date.now(); }
     const stamp = logsSavedAt || Date.now();
     try {
@@ -398,7 +406,8 @@
 }
   #mgp-tc .mgp-tc-edit{position:absolute;left:0;top:0;z-index:3;width:100%;height:100%;box-sizing:border-box;
     margin:0;padding:0 6px;border:1px solid rgba(255,95,0,.85);border-radius:8px;background:rgba(17,17,20,.94);
-    color:#ffb07a;font:inherit;letter-spacing:inherit;text-align:inherit;outline:none}
+    color:#ffb07a;font:inherit;letter-spacing:inherit;text-align:center;outline:none}
+  #mgp-tc .mgp-tc-edit::placeholder{color:rgba(255,176,122,.55);text-align:center}
   #mgp-tc .mgp-tc-edit::selection{background:rgba(255,95,0,.4)}
 #mgp-tc.tc-hidden{opacity:0;pointer-events:none}
 #mgp-tc:hover{background:rgba(17,17,20,.78);color:#fff;border-color:rgba(255,95,0,.65)}
@@ -1255,7 +1264,8 @@
       if (e.button !== 0) return;
       e.preventDefault();
       clearTimeout(tcClickTimer);
-      tcClickTimer = setTimeout(() => { tcClickTimer = null; openSeek(); }, 230);
+      // 单击 = 输入时间码（内联输入框，不带时间码）；双击 = 编辑（预填当前时间码）
+      tcClickTimer = setTimeout(() => { tcClickTimer = null; openTcInlineEdit(true); }, 230);
     });
     tcn.addEventListener('dblclick', e => {
       if (e.target.closest('input')) return;   // 输入框内的双击是选词
@@ -1615,7 +1625,7 @@
   }
   // 就地编辑当前时间码：输入框预填原有时间码，Enter 跳转 / Esc 取消 / 失焦保存
   // （样式和交互与面板日志记录的时间码编辑一致）
-  function openTcInlineEdit() {
+  function openTcInlineEdit(empty) {
     const tcEl = qs('#mgp-tc');
     if (!tcEl || !video) return;
     if (tcEl.querySelector('.mgp-tc-edit')) return;
@@ -1630,39 +1640,49 @@
     inp.type = 'text';
     inp.className = 'mgp-tc-edit';
     inp.spellcheck = false;
-    inp.value = fmtTC(dispTime());
-    inp.title = '修改时间码，Enter 跳转，Esc 取消（支持 hh:mm:ss:ff / mm:ss:ff / mm:ss，或紧凑写法 hhmmssff / mmssff / mmss）';
+    inp.value = empty ? '' : fmtTC(dispTime());
+    if (empty) inp.placeholder = '输入时间码';
+    inp.title = (empty ? '输入时间码并按 Enter 跳转' : '修改时间码，Enter 跳转') + '，Esc 取消（支持 hh:mm:ss:ff / mm:ss:ff / mm:ss，或紧凑写法 hhmmssff / mmssff / mmss）';
     if (badge) badge.style.visibility = 'hidden';
     if (txt) txt.style.visibility = 'hidden';
     tcEl.appendChild(inp);
     inp.focus();
     try { inp.select(); } catch (e) { }
     let done = false;
-    const finish = save => {
-      if (done) return;
-      done = true;
-      const raw = inp.value.trim();
+    const closeEdit = () => {
       if (inp.parentElement) inp.parentElement.removeChild(inp);
       if (badge) badge.style.visibility = '';
       if (txt) txt.style.visibility = '';
-      if (!save || !raw) return;
-      const jumpTo = t => {
-        if (t == null || !isFinite(t) || !video) return;
-        jumpAligned(t, { onDone: () => { try { mgpToast('已跳转 ' + fmtTC(dispTime())); } catch (e) { } } });
-      };
+    };
+    const jumpTo = t => {
+      if (t == null || !isFinite(t) || !video) return;
+      jumpAligned(t, { onDone: () => { try { mgpToast('已跳转 ' + fmtTC(dispTime())); } catch (e) { } } });
+    };
+    const finish = save => {
+      if (done) return;
+      const raw = inp.value.trim();
+      if (!save || !raw) { done = true; closeEdit(); return; }
       const lib = tcLib();
       const res = (lib && typeof lib.analyzeTCInput === 'function') ? lib.analyzeTCInput(raw, F) : null;
       if (!res) {
         const sec = parseTCInput(raw);
-        if (sec == null) { try { mgpToast('无法识别的时间码：' + raw, true); } catch (e) { } return; }
-        jumpTo(sec); return;
+        if (sec == null) { try { mgpToast('无法识别的时间码：' + raw, true); } catch (e) { } inp.focus(); inp.select(); return; }
+        done = true; closeEdit(); jumpTo(sec); return;
       }
-      if (!res.ok) { try { mgpToast('无法识别的时间码：' + raw, true); } catch (e) { } return; }
+      if (!res.ok) {
+        try { mgpToast('无法识别的时间码：' + raw, true); } catch (e) { }
+        inp.focus(); try { inp.select(); } catch (e) { }
+        return;   // 留在输入框里继续改
+      }
       if (res.ambiguous) {
-        askTCForm({ options: res.options }, sec => { if (sec != null) jumpTo(sec); });
+        // 6 位紧凑写法：先问读法；输入框保持开着，取消后还能接着改
+        askTCForm({ options: res.options }, sec => {
+          if (sec == null) { if (inp.isConnected) { inp.focus(); try { inp.select(); } catch (e) { } } return; }
+          done = true; closeEdit(); jumpTo(sec);
+        });
         return;
       }
-      jumpTo(res.sec);
+      done = true; closeEdit(); jumpTo(res.sec);
     };
     inp.addEventListener('keydown', e => {
       e.stopPropagation();
@@ -1984,7 +2004,62 @@
   const AD_OVERLAY_SEL = 'img.adsdk_image, img.as_animate-float, .adsdk_image, .as_animate-float';
   const AD_WORDS = ['ad', 'ads', 'advert', 'adverts', 'advertisement', 'adsdk', 'promo', 'guanggao', 'as_animate-float', '广告'];
   const PAUSE_RE = /pause|暂停|paused/i;
-  const adImgCache = new Map();
+  // 广告图片一律用 crossOrigin=anonymous 的克隆图来画：直接把页面里原本的 <img> 画进 canvas
+  // 会把跨域广告图带进来，画布被污染 → getImageData/toBlob 抛错 →「截图失败: 内容保护」。
+  const adCorsCache = new Map();
+  function adCorsImage(url, onload) {
+    url = String(url || '');
+    if (!url) return null;
+    let item = adCorsCache.get(url);
+    if (!item) {
+      const im = new Image();
+      if (!/^data:/.test(url)) im.crossOrigin = 'anonymous';
+      item = { img: im, state: 'loading', cbs: [] };
+      adCorsCache.set(url, item);
+      im.onload = () => {
+        item.state = (im.naturalWidth > 0) ? 'ok' : 'fail';
+        const cbs = item.cbs; item.cbs = [];
+        cbs.forEach(f => { try { f(); } catch (e) { } });
+      };
+      im.onerror = () => { item.state = 'fail'; item.cbs = []; };
+      im.src = url;
+    }
+    if (item.state === 'ok') return item.img;
+    if (onload && item.state === 'loading') item.cbs.push(onload);
+    return null;
+  }
+  function adImgUrlsFor(el) {
+    const urls = [];
+    try {
+      if (el.tagName === 'IMG') { const u = el.currentSrc || el.src; if (u) urls.push(u); }
+      else (el.querySelectorAll ? [...el.querySelectorAll('img')] : []).forEach(im => {
+        const u = im.currentSrc || im.src; if (u) urls.push(u);
+      });
+      const bg = getComputedStyle(el).backgroundImage || '';
+      const m = /url\(["']?(.*?)["']?\)/.exec(bg);
+      if (m && m[1]) urls.push(m[1]);
+    } catch (e) { }
+    return urls;
+  }
+  // 预加载检测到的广告图（最多等 maxMs）：截图前调用，避免第一次截图时广告图还没就绪
+  function adPreload(maxMs) {
+    return new Promise(resolve => {
+      let list = [];
+      try { list = adOverlayList(); } catch (e) { list = []; }
+      const urls = [];
+      list.forEach(item => adImgUrlsFor(item.el).forEach(u => urls.push(u)));
+      if (!urls.length) { resolve(); return; }
+      urls.forEach(u => adCorsImage(u));
+      const start = Date.now();
+      const check = () => {
+        let pending = false;
+        urls.forEach(u => { const it = adCorsCache.get(u); if (it && it.state === 'loading') pending = true; });
+        if (!pending || Date.now() - start > (maxMs || 400)) resolve();
+        else setTimeout(check, 40);
+      };
+      check();
+    });
+  }
   function adOverlaySettingOn() {
     const s = window.__mgpSettings || {};
     return s.adOverlay !== false;
@@ -2065,18 +2140,7 @@
     // 只保留最外层：父子都命中时只取外层，避免同一个角标被画两遍
     return list.filter(item => !list.some(o => o !== item && o.el.contains(item.el)));
   }
-  function adBgImage(el) {
-    try {
-      const bg = getComputedStyle(el).backgroundImage || '';
-      const m = /url\(["']?(.*?)["']?\)/.exec(bg);
-      if (!m || !m[1]) return null;
-      const url = m[1];
-      let im = adImgCache.get(url);
-      if (!im) { im = new Image(); im.src = url; adImgCache.set(url, im); }
-      return (im.complete && im.naturalWidth > 0) ? im : null;
-    } catch (e) { return null; }
-  }
-  function drawAdOverlays(ctx, cw, ch, force) {
+  function drawAdOverlays(ctx, cw, ch, force, onload) {
     try {
       if (!ctx || !cw || !ch) return;
       const list = adOverlayList(null, force);
@@ -2105,15 +2169,21 @@
         try {
           const imgs = el.tagName === 'IMG' ? [el] : [...el.querySelectorAll('img')];
           imgs.forEach(im => {
-            if (!im.complete || !im.naturalWidth) return;
-            drawAt(im, im.getBoundingClientRect(), im);
+            const r = im.getBoundingClientRect();
+            const img = adCorsImage(im.currentSrc || im.src, onload);
+            if (!img) return;
+            drawAt(img, r, im);
             drew = true;
           });
+          if (!drew) {
+            const bg = getComputedStyle(el).backgroundImage || '';
+            const m = /url\(["']?(.*?)["']?\)/.exec(bg);
+            if (m && m[1]) {
+              const img = adCorsImage(m[1], onload);
+              if (img) { drawAt(img, item.r, el); drew = true; }
+            }
+          }
         } catch (e) { }
-        if (!drew) {
-          const bg = adBgImage(el);
-          if (bg) drawAt(bg, item.r, el);
-        }
       });
     } catch (e) { }
   }
@@ -2122,8 +2192,9 @@
   // 截图：**不暂停播放**，直接取当前上屏画面（S = 下载 + 复制；C = 只复制）。
   // 时间码取当前读数（v3.9 起 1x 下与画面同帧），所以边看边连拍不打断播放；
   // 需要「图里那一帧 = 嵌入时间码 = 文件名」严格同帧时用 Shift+S 的标注截图（会停帧）。
-  function captureScreenshot(copyOnly) {
+  async function captureScreenshot(copyOnly) {
     if (!video || !video.videoWidth) { mgpToast('无画面'); return; }
+    try { await adPreload(450); } catch (e) { }   // 等广告图以 CORS 方式加载好（不污染画布）
     // 直播模式下：文件名的系统时间取「按下的那一刻」
     const rtSnap = rtOn() ? fmtTC(rtSeconds(), true, RT_FPS) : '';
     const c = document.createElement('canvas');
@@ -3186,6 +3257,16 @@
         el.style.setProperty('width', r.width + 'px', 'important');
         el.style.setProperty('height', r.height + 'px', 'important');
         el.style.setProperty('margin', '0', 'important');
+        el.style.setProperty('padding', '0', 'important');
+        el.style.setProperty('border', '0', 'important');
+        el.style.setProperty('box-sizing', 'border-box', 'important');
+        el.style.setProperty('max-width', 'none', 'important');
+        el.style.setProperty('max-height', 'none', 'important');
+        el.style.setProperty('min-width', '0', 'important');
+        el.style.setProperty('min-height', '0', 'important');
+        el.style.setProperty('transform', 'none', 'important');
+        el.style.setProperty('animation', 'none', 'important');
+        el.style.setProperty('transition', 'none', 'important');
         el.style.setProperty('z-index', '2147483002', 'important');
         el.style.setProperty('display', 'block', 'important');
         el.style.setProperty('visibility', 'visible', 'important');
@@ -3723,7 +3804,11 @@
     ctx.drawImage(annSource, 0, 0);
     // 在线广告：放在底图之上、标注之下；标注窗口里可用「在线广告」开关临时关掉
     if (annHasAds && annShowAds) {
-      try { drawAdOverlays(ctx, c.width, c.height, true); } catch (e) { }
+      try {
+        drawAdOverlays(ctx, c.width, c.height, true, () => {
+          if (annHost) { try { annRedraw(); } catch (e) { } }
+        });
+      } catch (e) { }
     }
     const lw = Math.max(3, Math.round(c.width / 300));   // 矩形线宽随分辨率
     for (const a of annAnnots) {
@@ -4767,6 +4852,7 @@
     const d = e.data;
     if (!d || d.__mgp !== 'histRejected' || !d.key) return;
     try {
+      if (d.key === (logsKey || videoKey())) { undoStack = []; }   // 已删除：旧撤销快照不能再恢复回来
       const map = readLogsMap();
       if (d.key in map) { delete map[d.key]; localStorage.setItem(LOGS_KEY, JSON.stringify(map)); }
       const titles = JSON.parse(localStorage.getItem('mpp_titles') || '{}') || {};
@@ -4776,8 +4862,20 @@
   });
   window.addEventListener('mgp-reload', () => {
     if (recordingInternal) stopRecording();
+    undoStack = [];   // 历史被清除 / 重建：旧撤销快照作废（否则按 Z 会把删掉的记录恢复回来）
     if (wrapper) remove();
     syncBar();
+  });
+  // 跨标签页同步：本页 localStorage 里的记录被别的标签页（或面板）删除/修改时，
+  // 立刻重载内存里的 logs 并作废旧撤销栈，避免旧标签页下一次保存把删掉的内容写回去
+  window.addEventListener('storage', e => {
+    if (!e || (e.key !== LOGS_KEY && e.key !== 'mpp_titles')) return;
+    try {
+      undoStack = [];
+      lastLogOutTime = null;
+      loadLogs();
+      syncBar();
+    } catch (err) { }
   });
   syncBar();
   // ─── SPA 换集：URL 变化时重载记录与状态条 ─────
@@ -4932,7 +5030,8 @@
     });
   }
   // 单次截图（等待 toBlob 完成后再继续下一条）
-  function shotOnce(t, note, tc) {
+  async function shotOnce(t, note, tc) {
+    try { await adPreload(350); } catch (e) { }
     return new Promise(resolve => {
       if (!video || !video.videoWidth || batchCancel) { resolve(false); return; }
       const c = document.createElement('canvas');

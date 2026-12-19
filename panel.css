@@ -82,30 +82,27 @@ header::after{content:"";position:absolute;left:14px;right:14px;bottom:0;height:
 .pg-popup .tabs{margin-top:12px}
 .pg-sidebar #wrap{padding-top:12px!important}
 .brand-wrap{min-width:0;flex:1;display:flex;flex-direction:column;gap:3px}
-.brand{display:inline-flex;align-items:center;gap:7px;font-weight:700;font-size:16px;letter-spacing:.2px;white-space:nowrap;line-height:1.2}
-/* 标题圆点：切换亮色 / 暗色。悬停时变大并变成太阳 / 月亮（暗色→太阳，亮色→月亮）；
-   有新记录时脉冲一下。只有圆点可点，标题「日志记录」不触发。 */
-.brand-dot{position:relative;flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;
-  width:9px;height:9px;padding:0;margin:0;border:0;border-radius:50%;background:var(--orange);
-  box-shadow:0 0 0 3px var(--orange-dk);cursor:pointer;overflow:hidden;
-  transition:width .22s var(--ease),height .22s var(--ease),box-shadow .22s var(--ease),transform .22s var(--ease)}
+.brand{display:inline-flex;align-items:center;gap:2px;font-weight:700;font-size:16px;letter-spacing:.2px;white-space:nowrap;line-height:1.2}
+/* 标题圆点：切换亮色 / 暗色。固定占位（悬停时只缩放视觉，不顶动旁边和下方的内容）；
+   悬停时圆点放大并显示太阳（切亮色）/ 月亮（切暗色）；有新记录时脉冲。只有圆点可点，标题不触发。 */
+.brand-dot{position:relative;flex:0 0 18px;width:18px;height:18px;padding:0;margin:0;border:0;border-radius:50%;
+  background:transparent;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
 .brand-dot:focus{outline:none}
-.brand-dot:focus-visible{box-shadow:0 0 0 3px var(--orange-dk),0 0 0 5px var(--orange)}
-.brand-dot .dot-ico{position:absolute;width:14px;height:14px;color:#fff;opacity:0;transform:scale(.35) rotate(-45deg);
+.brand-dot::before{content:"";position:absolute;left:50%;top:50%;width:9px;height:9px;border-radius:50%;
+  background:var(--orange);box-shadow:0 0 0 3px var(--orange-dk);transform:translate(-50%,-50%);
+  transition:transform .22s var(--ease),box-shadow .22s var(--ease);z-index:0}
+.brand-dot:focus-visible::before{box-shadow:0 0 0 3px var(--orange-dk),0 0 0 5px var(--orange)}
+.brand-dot .dot-ico{position:relative;z-index:1;width:13px;height:13px;color:#fff;opacity:0;transform:scale(.35) rotate(-45deg);
   transition:opacity .2s var(--ease),transform .28s var(--ease);pointer-events:none;
   fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round}
 html[data-theme="dark"] .brand-dot .dot-moon{display:none}
 html[data-theme="light"] .brand-dot .dot-sun{display:none}
-.brand-dot:hover,.brand-dot:focus-visible{width:22px;height:22px;transform:scale(1.03);
+.brand-dot:hover::before,.brand-dot:focus-visible::before{transform:translate(-50%,-50%) scale(1.9);
   box-shadow:0 0 0 3px var(--orange-dk),0 0 12px var(--orange)}
 .brand-dot:hover .dot-ico,.brand-dot:focus-visible .dot-ico{opacity:1;transform:none}
-.brand.bump .brand-dot{animation:brandBump .6s var(--ease)}
-@keyframes brandBump{0%{transform:scale(1)}35%{transform:scale(1.9);box-shadow:0 0 0 6px var(--orange-dk)}100%{transform:scale(1)}}
-@media (prefers-reduced-motion:reduce){.brand-dot{transition:none}.brand-dot .dot-ico{transition:none}.brand.bump .brand-dot{animation:none}}
-/* 紧凑 / 舒展：点击标题圆点切换（记在本机） */
-body[data-density="compact"] .row{padding:5px 8px;min-height:36px}
-body[data-density="compact"] .note-text{font-size:11.5px;line-height:17px}
-body[data-density="compact"] .note-line{margin-top:1px}
+.brand.bump .brand-dot::before{animation:brandBump .6s var(--ease)}
+@keyframes brandBump{0%{transform:translate(-50%,-50%) scale(1)}35%{transform:translate(-50%,-50%) scale(2);box-shadow:0 0 0 6px var(--orange-dk)}100%{transform:translate(-50%,-50%) scale(1)}}
+@media (prefers-reduced-motion:reduce){.brand-dot::before{transition:none}.brand-dot .dot-ico{transition:none}.brand.bump .brand-dot::before{animation:none}}
 .brand .accent{color:var(--orange)}
 /* 当前视频标题：一行小字，点击可改名 */
 .page-title{display:block;font-size:11px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:calc(100% - 13px);width:fit-content;line-height:18px;height:20px;cursor:text;border:1px solid transparent;border-radius:var(--r-sm);padding:0 5px;margin-left:12px;transition:color .15s,background .15s,border-color .15s}
