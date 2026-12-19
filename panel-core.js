@@ -134,6 +134,11 @@ const MPP = (() => {
   function fnMangoRain() {
     try { return !!(window.__mgpMangoRain && window.__mgpMangoRain()); } catch (e) { return false; }
   }
+  // 撤销：页面侧维护同一个撤销栈（打点 / 备注 / 颜色 / 时间码 / 导入 / 删除 / 清空）
+  function fnUndo() {
+    try { return (window.__mgpAPI && typeof window.__mgpAPI.undo === 'function') ? window.__mgpAPI.undo() : { ok: false }; }
+    catch (e) { return { ok: false }; }
+  }
   function fnJump(time) {
     try {
       if (window.__mgpAPI && typeof window.__mgpAPI.jumpTo === 'function') {
@@ -867,6 +872,13 @@ const MPP = (() => {
       } else if (mod && !e.altKey && !e.shiftKey && k === 'a') {
         e.preventDefault();
         toggleAll();
+      }
+      else if (!e.altKey && !e.shiftKey && k === 'z') {
+        e.preventDefault();
+        execInPage(fnUndo).then(r => {
+          if (r && r.ok) { panelToast('已撤销' + (r.reason ? '：' + r.reason : '')); load(true); }
+          else panelToast('没有可撤销的操作');
+        }).catch(() => panelToast('撤销失败'));
       }
     });
   }

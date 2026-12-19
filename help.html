@@ -137,7 +137,7 @@ footer{margin:56px 0 0;padding:20px 0 48px;border-top:1px solid var(--line);colo
       <ul>
         <li><b>写备注</b>：点记录行的空白处直接输入，<kbd>Enter</kbd> 保存，<kbd>Shift</kbd>+<kbd>Enter</kbd> 换行，<kbd>Esc</kbd> 取消。</li>
         <li><b>标颜色</b>：标记点右侧的小圆点，点一下设色，再点取消。</li>
-        <li><b>跳转</b>：左键点时间码跳到那一刻；右键单击复制紧凑时间码（如 <span class="mono">00391214</span>）。</li>
+        <li><b>跳转</b>：左键点时间码跳转；右键单击复制紧凑时间码（如 <span class="mono">00391214</span>）。</li>
       </ul>
     </li>
     <li><b>时间码打偏了？两种改法</b>
@@ -293,7 +293,9 @@ footer{margin:56px 0 0;padding:20px 0 48px;border-top:1px solid var(--line);colo
     <div class="kgroup"><h4>打点</h4>
       <div class="krow"><span><kbd>I</kbd> <kbd>O</kbd></span><span>入点 / 出点（组成片段）</span></div>
       <div class="krow"><span><kbd>M</kbd></span><span>标记点</span></div>
+      <div class="krow"><span><kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Z</kbd></span><span>撤销上一步（打点 / 备注 / 颜色 / 时间码 / 导入 / 删除）</span></div>
       <div class="krow"><span><kbd>Shift</kbd>+<kbd>I</kbd> <kbd>O</kbd> <kbd>M</kbd></span><span>跳到最近的点</span></div>
+      <div class="krow"><span><kbd>Ctrl</kbd>+<kbd>Z</kbd></span><span>面板里同样可撤销（焦点在输入框时会交给输入框自身）</span></div>
     </div>
     <div class="kgroup"><h4>截图 · 录制 · 画面</h4>
       <div class="krow"><span><kbd>S</kbd></span><span>截图（下载 + 复制）</span></div>
@@ -319,8 +321,9 @@ footer{margin:56px 0 0;padding:20px 0 48px;border-top:1px solid var(--line);colo
       <div class="krow"><span><kbd>Esc</kbd></span><span>取消输入 / 关闭窗口</span></div>
     </div>
     <div class="kgroup"><h4>顶部时间码</h4>
+      <div class="krow"><span>单击</span><span>编辑时间码（输入后跳转）</span></div>
       <div class="krow"><span>双击</span><span>复制紧凑时间码</span></div>
-      <div class="krow"><span>右键</span><span>输入时间码跳转</span></div>
+      <div class="krow"><span>右键</span><span>也可打开时间码输入</span></div>
     </div>
   </div>
 </section>
