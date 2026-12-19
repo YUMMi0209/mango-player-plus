@@ -406,7 +406,8 @@
 }
   #mgp-tc .mgp-tc-edit{position:absolute;left:0;top:0;z-index:3;width:100%;height:100%;box-sizing:border-box;
     margin:0;padding:0 6px;border:1px solid rgba(255,95,0,.85);border-radius:8px;background:rgba(17,17,20,.94);
-    color:#ffb07a;font:inherit;letter-spacing:inherit;text-align:center;outline:none}
+    color:#ffb07a;font-family:"Noto Sans SC","PingFang SC","Microsoft YaHei","Segoe UI",system-ui,sans-serif;
+    font-weight:400;font-size:12px;letter-spacing:normal;text-align:center;outline:none}
   #mgp-tc .mgp-tc-edit::placeholder{color:rgba(255,176,122,.55);text-align:center}
   #mgp-tc .mgp-tc-edit::selection{background:rgba(255,95,0,.4)}
 #mgp-tc.tc-hidden{opacity:0;pointer-events:none}
@@ -2041,13 +2042,58 @@
     } catch (e) { }
     return urls;
   }
+  // 网页全屏中：网页全屏不显示在线广告（会被 hideTree 隐藏），但截图仍要带上——
+  // 进入全屏前把每个广告图的位置按「相对视频画面」记下来，全屏截图时按当前画面等比还原。
+  let adFullscreenShots = null;
+  function captureAdShots() {
+    const out = [];
+    try {
+      if (!video || !adOverlaySettingOn()) return out;
+      const vs = videoContentBoxForAd();
+      if (!(vs.width > 0 && vs.height > 0)) return out;
+      const push = (url, r, op) => {
+        if (!url || !r || !(r.width > 0 && r.height > 0)) return;
+        out.push({
+          url: url,
+          nx: (r.left - vs.left) / vs.width, ny: (r.top - vs.top) / vs.height,
+          nw: r.width / vs.width, nh: r.height / vs.height,
+          opacity: (typeof op === 'number' && isFinite(op)) ? op : 1
+        });
+      };
+      adOverlayList().forEach(item => {
+        const el = item.el;
+        if (!el) return;
+        let op = 1; try { op = parseFloat(getComputedStyle(el).opacity || '1'); } catch (e) { }
+        try {
+          const imgs = el.tagName === 'IMG' ? [el] : [...el.querySelectorAll('img')];
+          imgs.forEach(im => push(im.currentSrc || im.src, im.getBoundingClientRect(), op));
+          const bg = getComputedStyle(el).backgroundImage || '';
+          const m = /url\(["']?(.*?)["']?\)/.exec(bg);
+          if (m && m[1]) push(m[1], item.r, op);
+        } catch (e) { }
+      });
+    } catch (e) { }
+    return out;
+  }
+  function adFullscreenList() {
+    const vs = videoContentBoxForAd();
+    if (!(vs.width > 0 && vs.height > 0)) return [];
+    return (adFullscreenShots || []).map(s => ({
+      el: null,
+      r: { left: vs.left + s.nx * vs.width, top: vs.top + s.ny * vs.height, width: s.nw * vs.width, height: s.nh * vs.height },
+      urls: [s.url], opacity: s.opacity
+    }));
+  }
   // 预加载检测到的广告图（最多等 maxMs）：截图前调用，避免第一次截图时广告图还没就绪
   function adPreload(maxMs) {
     return new Promise(resolve => {
       let list = [];
       try { list = adOverlayList(); } catch (e) { list = []; }
       const urls = [];
-      list.forEach(item => adImgUrlsFor(item.el).forEach(u => urls.push(u)));
+      list.forEach(item => {
+        if (item.el) adImgUrlsFor(item.el).forEach(u => urls.push(u));
+        else (item.urls || []).forEach(u => urls.push(u));
+      });
       if (!urls.length) { resolve(); return; }
       urls.forEach(u => adCorsImage(u));
       const start = Date.now();
@@ -2061,6 +2107,8 @@
     });
   }
   function adOverlaySettingOn() {
+    // 在线广告是芒果TV专属功能：其他站点不检测、不合成、也没有这个开关
+    try { if (!/(^|\.)mgtv\.com$/i.test(location.hostname || '')) return false; } catch (e) { return false; }
     const s = window.__mgpSettings || {};
     return s.adOverlay !== false;
   }
@@ -2123,6 +2171,8 @@
   function adOverlayList(root, force) {
     const list = [];
     if (!video || (!force && !adOverlaySettingOn())) return list;
+    // 网页全屏：网页上不显示广告，但截图 / 标注按进入全屏前记录的位置还原
+    if (!root && webFsActive && adFullscreenShots) return adFullscreenList();
     const vs = videoContentBoxForAd();
     const seen = new Set();
     const scope = (root && root.querySelectorAll) ? root : document;
@@ -2148,7 +2198,7 @@
       const vs = videoContentBoxForAd();
       if (!(vs.width > 0 && vs.height > 0)) return;
       const kx = cw / vs.width, ky = ch / vs.height;
-      const drawAt = (img, r, el) => {
+      const drawAt = (img, r, op) => {
         if (!img || !r) return;
         const x = (r.left - vs.left) * kx, y = (r.top - vs.top) * ky;
         const w = r.width * kx, h = r.height * ky;
@@ -2156,14 +2206,23 @@
         if (x + w <= 0 || y + h <= 0 || x >= cw || y >= ch) return;
         try {
           ctx.save();
-          let op = 1;
-          try { op = parseFloat(getComputedStyle(el).opacity || '1'); } catch (e) { }
-          ctx.globalAlpha = Math.max(0, Math.min(1, isFinite(op) ? op : 1));
+          let a = 1;
+          if (typeof op === 'number') a = op;
+          else { try { a = parseFloat(getComputedStyle(op).opacity || '1'); } catch (e) { } }
+          ctx.globalAlpha = Math.max(0, Math.min(1, isFinite(a) ? a : 1));
           ctx.drawImage(img, x, y, w, h);
           ctx.restore();
         } catch (e) { }
       };
       list.forEach(item => {
+        // 虚拟广告（网页全屏里按进入全屏前的位置还原）：直接按 URL 画
+        if (!item.el) {
+          (item.urls || []).forEach(u => {
+            const img = adCorsImage(u, onload);
+            if (img) drawAt(img, item.r, (typeof item.opacity === 'number' ? item.opacity : 1));
+          });
+          return;
+        }
         const el = item.el;
         let drew = false;
         try {
@@ -3275,10 +3334,8 @@
         document.body.appendChild(el);
       } catch (e) { }
     };
-    // 进全屏前先收集并抬起广告（隐藏前要量到它们的真实位置）
-    try {
-      adOverlayList().forEach(a => liftAd(a.el));
-    } catch (e) { }
+    // 网页全屏不显示在线广告：先把广告位置按相对画面记下来（截图要用），再全部隐藏
+    try { adFullscreenShots = captureAdShots(); } catch (e) { adFullscreenShots = null; }
     // 隐藏除视频与扩展控制栏外的所有页面元素：遍历整棵 DOM 树，
     // 含视频祖先链内的兄弟与任意嵌套层级的非视频元素（播放器 UI / 标题悬浮层 / 导航等）
     const hideTree = root => {
@@ -3299,14 +3356,7 @@
     hideTree(document.body);
     // 兜底：全屏期间动态插入的非视频元素（如播放器标题悬浮层）自动隐藏
     webFsSaved.observer = new MutationObserver(muts => {
-      muts.forEach(m => (m.addedNodes || []).forEach(n => {
-        if (n.nodeType !== 1) return;
-        // 全屏期间新插入的网页角标：先抬起来再隐藏其余元素
-        try {
-          adOverlayList(n).forEach(a => liftAd(a.el));
-        } catch (e) { }
-        hideTree(n);
-      }));
+      muts.forEach(m => (m.addedNodes || []).forEach(n => { if (n.nodeType === 1) hideTree(n); }));
     });
     webFsSaved.observer.observe(document.body, { childList: true, subtree: true });
     v.style.cssText =
@@ -3328,7 +3378,7 @@
     fsWake();
     moveTCDown();
     syncFsProgress();
-    mgpToast('网页全屏（ESC 退出）', true);
+    mgpToast('网页全屏（ESC 退出）' + ((adFullscreenShots && adFullscreenShots.length) ? '（暂不支持在线广告）' : ''), true);
     // 全屏里若正应用着颜色查找表：容器尺寸变了，重新按新窗口摆一遍画布（画布是 fixed 铺满窗口的）
     if (window.MPGLut && window.MPGLut.isOn()) { try { window.MPGLut.rebind(v); } catch (e) { } }
     return true;
@@ -3356,22 +3406,12 @@
         }
       }
       (webFsSaved.hidden || []).forEach(h => { if (h.t) h.t.style.display = h.orig; });
-      // 网页角标放回原容器并还原内联样式
-      (webFsSaved.ads || []).forEach(a => {
-        try {
-          const el = a.el;
-          if (!el) return;
-          const par = a.parent;
-          if (par && par.isConnected) par.insertBefore(el, (a.next && a.next.parentNode === par) ? a.next : null);
-          el.setAttribute('style', a.style);
-          if (el.dataset) delete el.dataset.mgpFsAd;
-        } catch (e) { }
-      });
       // 断开隐藏兜底 observer（防泄漏与退出后误隐藏）
       if (webFsSaved.observer) { try { webFsSaved.observer.disconnect(); } catch (e) { } }
     }
     webFsActive = false;
     webFsSaved = null;
+    adFullscreenShots = null;
     sideHover = false;
     clearTimeout(fsIdleT); fsHover = false;
     if (wrapper) { const b = qs('#mgp-bar'); if (b && !recordingInternal) b.classList.remove('show-btns'); }

@@ -902,6 +902,11 @@ const MPP = (() => {
     const valid = !!(res && res.host) && logOn && (onDefault || active);
     if (els.togAll) els.togAll.checked = !onDefault && active;
     if (els.setRowAll) els.setRowAll.hidden = onDefault;
+    // 在线广告是芒果TV专属功能：其他站点不显示这个开关
+    if (els.togAds) {
+      const row = els.togAds.closest('.set-row');
+      if (row) row.hidden = !isMgtv(res && res.host);
+    }
     // 时间码显示回避：未手动设置过时按站点默认（芒果TV开、其他站点关）
     // 百度网盘：页面端强制不回避，这里的开关置灰并说明（其他站点仍按设置）
     const onBaidu = /^(pan|yun)\.baidu\.com$/.test((res && res.host) || '');
@@ -944,14 +949,24 @@ const MPP = (() => {
     lastSig = sig;
     // 圆点小玩法：记录数变化时脉冲一下（首次加载不算）
     const recCount = (res.logs && res.logs.marks ? res.logs.marks.length : 0) + (res.logs && res.logs.inOut ? res.logs.inOut.length : 0);
-    if (lastRecCount !== null && recCount !== lastRecCount) brandBump();
+    const firstLoad = lastRecCount === null;
+    if (!firstLoad && recCount !== lastRecCount) brandBump();
     lastRecCount = recCount;
     // 数据变化时按记录指纹保留仍存在的选中项，避免轮询刷新打断勾选
     const prev = logs;
     logs = res.logs || { inOut: [], marks: [] };
     baseURL = res.baseURL || '';
     keepSelection(prev);
+    // 新增的标记 / 片段：2 秒高亮 + 自动滚动定位（参考批量截图/录制的高亮）
+    const newRecs = [];
+    if (!firstLoad) {
+      const oldMk = new Set((prev.marks || []).map(fpMark).filter(Boolean));
+      const oldIo = new Set((prev.inOut || []).map(fpIO).filter(Boolean));
+      (logs.marks || []).forEach((m, i) => { if (!oldMk.has(fpMark(m))) newRecs.push({ type: 'mk', idx: i }); });
+      (logs.inOut || []).forEach((u, i) => { if (!oldIo.has(fpIO(u))) newRecs.push({ type: 'io', idx: i }); });
+    }
     render();
+    if (newRecs.length) flashNewRecords(newRecs);
     // 历史菜单打开期间记录变化（打点 / 删除）时同步刷新列表
     if (els.historyMenu && !els.historyMenu.hidden) loadHistory();
     return true;
@@ -1048,11 +1063,40 @@ const MPP = (() => {
     }
     updateSel();
     if (els.btnMatchNotes) {
-      const hasTabs = !!document.getElementById('tabs');
-      els.btnMatchNotes.hidden = !(logs.inOut && logs.inOut.length) || (hasTabs && show !== 'io');
+      els.btnMatchNotes.hidden = !((logs.marks && logs.marks.length) || (logs.inOut && logs.inOut.length));
     }
     restoreScroll();
     if (batchHi) paintBatchHi();   // 列表重建后保持批量高亮
+  }
+
+  // 新增记录高亮 + 定位：弹窗只有一个列表时先切到对应页签；高亮 2 秒后自动消失
+  function flashNewRecords(list) {
+    try {
+      const hasTabs = !!document.getElementById('tabs');
+      if (hasTabs && list.length) {
+        const hasMk = list.some(x => x.type === 'mk');
+        const hasIo = list.some(x => x.type === 'io');
+        if (show === 'mk' && !hasMk && hasIo) setTab('io');
+        else if (show === 'io' && !hasIo && hasMk) setTab('mk');
+        // 高亮当前页签里能看到的
+        document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === show));
+      }
+      setTimeout(() => {
+        const rows = [];
+        list.forEach(x => {
+          const attr = x.type === 'mk' ? 'mk' : 'io';
+          const row = document.querySelector('.row[data-' + attr + '="' + x.idx + '"]');
+          if (row) rows.push(row);
+        });
+        if (!rows.length) return;
+        rows.forEach(r => {
+          r.classList.add('run');
+          clearTimeout(r.__newFlash);
+          r.__newFlash = setTimeout(() => { try { r.classList.remove('run'); } catch (e) { } }, 2000);
+        });
+        try { rows[rows.length - 1].scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch (e) { }
+      }, 40);
+    } catch (e) { }
   }
 
   function setTab(t) {
@@ -1873,7 +1917,7 @@ const MPP = (() => {
     };
     const n = selObj.inOut.length + selObj.marks.length;
     if (!n) return;
-    const ok = await confirmDlg('确认删除选中的 ' + n + ' 条记录？（删除后 5 秒内可撤销）', '删除', { danger: true });
+    const ok = await confirmDlg('确认删除选中的 ' + n + ' 条记录？', '删除', { danger: true });
     if (!ok) return;
     // 先把要删的记录留一份：撤销时原样导回去（时间码 / 备注 / 颜色都在）
     const backup = {
@@ -3113,7 +3157,8 @@ const MPP = (() => {
           '<div class="mpp-modal-title">自动匹配备注</div>' +
           '<div class="mpp-modal-msg">有 ' + list.length + ' 条备注可以互相匹配（多个备注用 & 合并），确认后写入：</div>' +
           '<div class="match-list">' + list.map(x =>
-            '<div class="match-row"><span class="match-tc mono">' + esc(x.tc) + '</span>' +
+            '<div class="match-row"><span class="match-kind ' + (x.type === 'mk' ? 'mk' : 'io') + '">' + (x.type === 'mk' ? '标记' : '片段') + '</span>' +
+            '<span class="match-tc mono">' + esc(x.tc) + '</span>' +
             '<span class="match-before">' + (x.before ? esc(x.before) : '<i class="dim">（无备注）</i>') + '</span>' +
             '<span class="match-arrow">→</span>' +
             '<span class="match-after">' + esc(x.after) + '</span></div>'
