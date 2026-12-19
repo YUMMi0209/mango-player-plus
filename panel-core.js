@@ -731,6 +731,8 @@ const MPP = (() => {
     els.histClear = $(cfg.histClear);
     els.histSort = $('#hist-sort');
     bindBrandEgg();
+    els.btnMatchNotes = document.getElementById('btn-match-notes');
+    if (els.btnMatchNotes) els.btnMatchNotes.addEventListener('click', matchClipNotes);
     // 历史索引 / 导入明细变化时自动刷新（不再靠固定轮询去发现）
     try {
       chrome.storage.onChanged.addListener((ch, area) => {
@@ -1046,6 +1048,10 @@ const MPP = (() => {
       renderIO(els.ioList);
     }
     updateSel();
+    if (els.btnMatchNotes) {
+      const hasTabs = !!document.getElementById('tabs');
+      els.btnMatchNotes.hidden = !(logs.inOut && logs.inOut.length) || (hasTabs && show !== 'io');
+    }
     restoreScroll();
     if (batchHi) paintBatchHi();   // 列表重建后保持批量高亮
   }
@@ -1700,12 +1706,22 @@ const MPP = (() => {
       if (!rec) return;
       const tcEl = e.target.closest('.tc');
       if (tcEl) {
-        // 左键点击时间码：跳转到对应时刻
+        // 左键单击时间码：跳转到对应时刻（延后 220ms：双击是编辑，不应先跳一下）
+        if (tcEl.querySelector('.tc-edit')) return;
         let time;
         if (isMk) time = rec.time;
         else if (tcEl.classList.contains('out')) time = rec.outTime;
         else time = rec.inTime;
-        if (time != null && isFinite(time)) execInPage(fnJump, [time]).catch(() => { });
+        if (time == null || !isFinite(time)) return;
+        const key = (isMk ? 'mk' : 'io') + ':' + idx + ':' + (tcEl.classList.contains('out') ? 'out' : 'in');
+        if (tcJumpTimer) clearTimeout(tcJumpTimer);
+        tcJumpKey = key;
+        tcJumpTimer = setTimeout(() => {
+          tcJumpTimer = null;
+          if (tcJumpKey !== key) return;
+          tcJumpKey = '';
+          execInPage(fnJump, [time]).catch(() => { });
+        }, 220);
         return;
       }
       // 点击记录行其他区域：为该条记录添加 / 编辑备注（原「点击行空白复制时间码」
@@ -1746,6 +1762,23 @@ const MPP = (() => {
     // 右键点击时间码：单击复制紧凑时间码（如 00391214）；双击（同一条时间码
     // 400ms 内两次右键）进入时间码编辑，Enter 保存 / Esc 取消
     let ctxTimer = null, ctxKey = null;
+    let tcJumpTimer = null, tcJumpKey = '';
+    // 双击左键/右键时间码 → 就地编辑（与右键双击同一入口）
+    list.addEventListener('dblclick', e => {
+      const tcEl = e.target.closest('.tc');
+      if (!tcEl || tcEl.querySelector('.tc-edit')) return;
+      const row = tcEl.closest('.row');
+      if (!row) return;
+      const isMk = row.dataset.mk !== undefined;
+      const idx = parseInt(isMk ? row.dataset.mk : row.dataset.io, 10);
+      const rec = isMk ? logs.marks[idx] : logs.inOut[idx];
+      if (!rec) return;
+      const field = isMk ? 'time' : (tcEl.classList.contains('out') ? 'out' : 'in');
+      clearTimeout(tcJumpTimer); tcJumpTimer = null; tcJumpKey = '';
+      e.preventDefault();
+      e.stopPropagation();
+      openTimeEdit(tcEl, isMk, idx, field);
+    });
     list.addEventListener('contextmenu', e => {
       const tcEl = e.target.closest('.tc');
       if (!tcEl) return;                 // 非时间码区域保留浏览器默认右键菜单
@@ -2319,6 +2352,14 @@ const MPP = (() => {
               '<div class="qc-drop-sub">或 <button type="button" class="qc-choose">选择文件</button></div>' +
               '<div class="qc-file" hidden></div>' +
             '</div>' +
+            '<div class="qc-paste">' +
+              '<button type="button" class="qc-paste-toggle">也可以粘贴文本导入</button>' +
+              '<div class="qc-paste-box" hidden>' +
+                '<textarea class="qc-paste-area" spellcheck="false" placeholder="每行一条：备注 + 时间码，例如&#10;片头：000000&#10;妙可蓝多解字空1: 00003006"></textarea>' +
+                '<div class="qc-paste-row"><span class="qc-paste-hint">支持「说明：时间码」「说明 时间码」等写法；8 位 HHMMSSFF / 6 位紧凑写法都认</span>' +
+                '<button type="button" class="qc-paste-go">识别并导入</button></div>' +
+              '</div>' +
+            '</div>' +
             '</div>' +
           // ── ② 选择工作表 ──
           '<div class="qc-stage" data-stage="2" hidden>' +
@@ -2531,6 +2572,45 @@ const MPP = (() => {
         stage = cands.length === 1 ? 3 : 2;
         refresh();
       };
+      // 粘贴文本导入：每行「说明 + 时间码」，如 片头：00003006
+      const pasteBox = m.querySelector('.qc-paste-box');
+      const pasteArea = m.querySelector('.qc-paste-area');
+      const pasteToggle = m.querySelector('.qc-paste-toggle');
+      pasteToggle.addEventListener('click', e => {
+        e.stopPropagation();
+        pasteBox.hidden = !pasteBox.hidden;
+        pasteToggle.textContent = pasteBox.hidden ? '也可以粘贴文本导入' : '收起文本';
+        if (!pasteBox.hidden && pasteArea) { try { pasteArea.focus(); } catch (err) { } }
+      });
+      m.querySelector('.qc-paste-go').addEventListener('click', e => {
+        e.stopPropagation();
+        const text = String(pasteArea.value || '').trim();
+        if (!text) { panelToast('先粘贴文本'); return; }
+        const rows = text.split(/\r?\n/).map(l => [l.trim()]).filter(r => r[0]);
+        let r2 = null;
+        try { r2 = QcImport.parse([{ name: '粘贴文本', rows: rows }], { fps: meta.fps, duration: meta.duration }); } catch (err) { r2 = null; }
+        if (!r2 || !r2.marks || !r2.marks.length) {
+          noticeEl.textContent = '没在文本里识别到时间码：每行写成「说明 + 时间码」（如 片头：00003006）';
+          noticeEl.hidden = false;
+          refresh();
+          return;
+        }
+        // 备注结尾的冒号 / 分号 / 顿号去掉（如「片尾鸣谢：01391621；」→ 片尾鸣谢）
+        r2.marks.forEach(m => { if (m && m.note) m.note = String(m.note).replace(/[：:；;，,、\s]+$/, '').trim(); });
+        cands = [{
+          file: '粘贴文本', sheet: '粘贴文本', label: '粘贴文本（' + r2.marks.length + ' 条）', rows: rows,
+          marks: r2.marks, mode: r2.mode, has6: r2.has6, skippedOut: r2.skippedOut || 0, unparsed: r2.unparsed || 0
+        }];
+        previewList.__editingKey = '';
+        sheets = ['粘贴文本'];
+        sheetHint = '';
+        fileNames = ['粘贴文本'];
+        showFile();
+        renderCands();
+        noticeEl.hidden = true;
+        stage = 3;
+        refresh();
+      });
       m.querySelector('.qc-choose').addEventListener('click', e => { e.stopPropagation(); picker.click(); });
       dropEl.addEventListener('click', e => {
         if (e.target && e.target.closest('.qc-choose')) return;
@@ -2970,6 +3050,89 @@ const MPP = (() => {
     }
     loadHistory();
     load(true);
+  }
+
+  // ─── 片段备注 ← 区间内的标记备注（自动匹配，应用前弹窗确认）───
+  function proposeClipNotes() {
+    const mk = (logs && logs.marks) || [];
+    const io = (logs && logs.inOut) || [];
+    const out = [];
+    io.forEach((u, i) => {
+      const a = Number(u.inTime), b = Number(u.outTime);
+      if (!isFinite(a) || !isFinite(b) || b < a) return;
+      const inside = mk.filter(m => m && m.note && isFinite(m.time) && m.time >= a - 0.001 && m.time <= b + 0.001);
+      if (!inside.length) return;
+      // 片段自己的备注 + 区间内标记的备注，依次合并且去重
+      const parts = [];
+      const push = str => {
+        const t = String(str || '').trim();
+        if (!t) return;
+        if (parts.some(p => p.indexOf(t) >= 0)) return;
+        // 已有某段包含新内容也视为重复
+        parts.push(t);
+      };
+      push(u.note);
+      const before = String(u.note || '').trim();
+      inside.forEach(m => {
+        const t = String(m.note || '').trim();
+        if (!t) return;
+        if (before.indexOf(t) >= 0) return;
+        if (parts.some(p => p.indexOf(t) >= 0)) return;
+        parts.push(t);
+      });
+      const after = parts.join(' / ');
+      if (after === before) return;
+      out.push({ i: i, tc: (u.inTC || '') + ' – ' + (u.outTC || ''), before: before, after: after });
+    });
+    return out;
+  }
+  function matchNotesDlg(list) {
+    return new Promise(resolve => {
+      const old = document.getElementById('mpp-match');
+      if (old) old.remove();
+      const m = document.createElement('div');
+      m.id = 'mpp-match';
+      m.className = 'mpp-mask';
+      m.innerHTML =
+        '<div class="mpp-modal wide match-modal">' +
+          '<div class="mpp-modal-title">自动匹配片段备注</div>' +
+          '<div class="mpp-modal-msg">有 ' + list.length + ' 条片段的区间包含带备注的标记点，将按下面合并备注：</div>' +
+          '<div class="match-list">' + list.map(x =>
+            '<div class="match-row"><span class="match-tc mono">' + esc(x.tc) + '</span>' +
+            '<span class="match-before">' + (x.before ? esc(x.before) : '<i class="dim">（无备注）</i>') + '</span>' +
+            '<span class="match-arrow">→</span>' +
+            '<span class="match-after">' + esc(x.after) + '</span></div>'
+          ).join('') + '</div>' +
+          '<div class="mpp-modal-actions">' +
+            '<button type="button" class="mpp-cancel">取消</button>' +
+            '<button type="button" class="mpp-ok">应用 ' + list.length + ' 条</button>' +
+          '</div>' +
+        '</div>';
+      document.body.appendChild(m);
+      const done = v => { m.remove(); resolve(v); };
+      m.querySelector('.mpp-cancel').addEventListener('click', () => done(false));
+      m.querySelector('.mpp-ok').addEventListener('click', () => done(true));
+      m.addEventListener('click', e => { if (e.target === m) done(false); });
+      const onKey = e => { if (e.key === 'Escape') { document.removeEventListener('keydown', onKey); done(false); } };
+      document.addEventListener('keydown', onKey);
+    });
+  }
+  async function matchClipNotes() {
+    const list = proposeClipNotes();
+    if (!list.length) { panelToast('没有需要匹配的片段备注'); return; }
+    const ok = await matchNotesDlg(list);
+    if (!ok) return;
+    let done = 0;
+    for (const x of list) {
+      const u = logs.inOut[x.i];
+      if (!u) continue;
+      try {
+        const ok2 = await execInPage(fnSetNote, ['io', x.i, x.after, fpOf('io', u)]);
+        if (ok2) done++;
+      } catch (e) { }
+    }
+    panelToast(done ? ('已匹配 ' + done + ' 条片段备注') : '匹配失败');
+    if (done) load(true);
   }
 
   function loadHistory() {

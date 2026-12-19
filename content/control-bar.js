@@ -180,9 +180,31 @@
       if (undoStack.length > UNDO_MAX) undoStack.shift();
     } catch (e) { }
   }
+  // 插件触发的跳转也进撤销栈：记下跳转前的位置（按下的 z 会跳回去）
+  function pushPosUndo(reason) {
+    try {
+      if (!video) return;
+      const t = video.currentTime;
+      const top = undoStack[undoStack.length - 1];
+      if (top && top.type === 'pos' && Math.abs(top.t - t) < 0.05) return;
+      undoStack.push({ type: 'pos', t: t, paused: !!video.paused, reason: reason || '跳转' });
+      if (undoStack.length > UNDO_MAX) undoStack.shift();
+    } catch (e) { }
+  }
   function undoOnce() {
     if (!undoStack.length) return { ok: false, reason: '', depth: 0 };
     const it = undoStack.pop();
+    if (it.type === 'pos') {
+      try {
+        const t = Number(it.t);
+        if (video && isFinite(t)) {
+          // noUndo：撤销跳转本身不再进栈，避免来回打转
+          jumpAligned(t, { noUndo: true, keepPlaying: !it.paused });
+          return { ok: true, reason: '跳转（回到 ' + fmtTC(t) + '）', depth: undoStack.length };
+        }
+      } catch (e) { }
+      return { ok: false, reason: '', depth: undoStack.length };
+    }
     try {
       const d = JSON.parse(it.snap);
       logs.marks = Array.isArray(d.marks) ? d.marks : [];
@@ -374,6 +396,10 @@
   /* 悬浮画面时右移动画：位移由 JS 计算写入 transform；全屏无操作 5s 淡出 */
   transition:transform .25s cubic-bezier(.2,.7,.2,1),opacity .3s ease,background .15s,border-color .15s;
 }
+  #mgp-tc .mgp-tc-edit{position:absolute;left:0;top:0;z-index:3;width:100%;height:100%;box-sizing:border-box;
+    margin:0;padding:0 6px;border:1px solid rgba(255,95,0,.85);border-radius:8px;background:rgba(17,17,20,.94);
+    color:#ffb07a;font:inherit;letter-spacing:inherit;text-align:inherit;outline:none}
+  #mgp-tc .mgp-tc-edit::selection{background:rgba(255,95,0,.4)}
 #mgp-tc.tc-hidden{opacity:0;pointer-events:none}
 #mgp-tc:hover{background:rgba(17,17,20,.78);color:#fff;border-color:rgba(255,95,0,.65)}
 #mgp-tc-frames{color:#ff5f00;font-size:14px;opacity:.85}
@@ -1033,6 +1059,8 @@
   // （最多两轮）。第一个目标取帧起点 + 极小 epsilon，补偿轮取「目标帧 + 误差 + 半帧」，
   // 这样即使播放器固定往前吸附若干帧，也能落到目标帧上。
   function jumpAligned(t, opts) {
+    // 跳转前记下当前位置：z / Ctrl+Z 可以跳回去（批量任务与撤销自身不记）
+    if (!(opts && opts.noUndo)) { try { pushPosUndo('跳转'); } catch (e) { } }
     // opts.video：页面首次加载时控制栏的 video 可能还没挂上，允许调用方直接传元素
     // opts.keepPlaying：不暂停（用于链接定位，保持原来的「跳过去继续播」行为）
     // opts.onDone：校正结束（落点已定）后回调，用于提示里显示真实落点
@@ -1228,26 +1256,40 @@
     // 单击延迟执行复制（250ms），双击时间码则取消复制并切换网页全屏——两者不冲突
     // 时间码：**双击**复制紧凑时间码（单击不再写入剪贴板，避免误触覆盖剪辑板）；
     // 右键打开跳转输入框。全屏用 P / Q / Esc（原来双击切换全屏的入口已让给复制）
-    // 时间码：**单击**编辑（输入时间码跳转）、**双击**复制紧凑时间码
-    let tcClickTimer = null;
-    qs('#mgp-tc').addEventListener('click', e => {
+    // 时间码交互：
+    //   左键单击 = 输入时间码跳转；右键单击 = 复制紧凑时间码；
+    //   双击（左键或右键）= 就地编辑当前时间码（输入框预填原时间码，样式同日志记录的时间码编辑）
+    let tcClickTimer = null, tcRcTimer = null, tcRcAt = 0;
+    const tcn = qs('#mgp-tc');
+    tcn.addEventListener('click', e => {
       if (e.target.closest('input')) return;
+      if (e.button !== 0) return;
       e.preventDefault();
       clearTimeout(tcClickTimer);
       tcClickTimer = setTimeout(() => { tcClickTimer = null; openSeek(); }, 230);
     });
-    qs('#mgp-tc').addEventListener('dblclick', e => {
+    tcn.addEventListener('dblclick', e => {
       if (e.target.closest('input')) return;   // 输入框内的双击是选词
       e.preventDefault();
       e.stopPropagation();
       clearTimeout(tcClickTimer);
       tcClickTimer = null;
-      onTC();
+      openTcInlineEdit();
     });
-    qs('#mgp-tc').addEventListener('contextmenu', e => {
+    tcn.addEventListener('contextmenu', e => {
+      if (e.target.closest('input')) return;
       e.preventDefault();
       e.stopPropagation();
-      openSeek();
+      const now = performance.now();
+      if (now - tcRcAt < 420) {           // 右键双击 → 就地编辑
+        tcRcAt = 0;
+        clearTimeout(tcRcTimer); tcRcTimer = null;
+        openTcInlineEdit();
+        return;
+      }
+      tcRcAt = now;
+      clearTimeout(tcRcTimer);
+      tcRcTimer = setTimeout(() => { tcRcTimer = null; onTC(); }, 240);   // 右键单击 → 复制
     });
     // 包一层：直接绑 captureScreenshot 会把 click 事件当成 copyOnly 传进去，
     // 变成「点按钮只复制、不下载」（与 S 键行为不一致）
@@ -1581,6 +1623,69 @@
     navigator.clipboard.writeText(c).then(() => {
       mgpToast('已复制当前时间码 ( ' + c + ' )');
     }).catch(() => mgpToast('已复制当前时间码'));
+  }
+  // 就地编辑当前时间码：输入框预填原有时间码，Enter 跳转 / Esc 取消 / 失焦保存
+  // （样式和交互与面板日志记录的时间码编辑一致）
+  function openTcInlineEdit() {
+    const tcEl = qs('#mgp-tc');
+    if (!tcEl || !video) return;
+    if (tcEl.querySelector('.mgp-tc-edit')) return;
+    if (tcEl.querySelector('#mgp-seek')) {            // 输入框开着时先收起
+      const sb = tcEl.querySelector('#mgp-seek');
+      if (sb) sb.remove();
+      tcEl.classList.remove('seek-open');
+    }
+    const txt = qs('#mgp-tc-text'), badge = qs('#mgp-tc-badge');
+    const F = FPS > 0 ? FPS : 25;
+    const inp = document.createElement('input');
+    inp.type = 'text';
+    inp.className = 'mgp-tc-edit';
+    inp.spellcheck = false;
+    inp.value = fmtTC(dispTime());
+    inp.title = '修改时间码，Enter 跳转，Esc 取消（支持 hh:mm:ss:ff / mm:ss:ff / mm:ss，或紧凑写法 hhmmssff / mmssff / mmss）';
+    if (badge) badge.style.visibility = 'hidden';
+    if (txt) txt.style.visibility = 'hidden';
+    tcEl.appendChild(inp);
+    inp.focus();
+    try { inp.select(); } catch (e) { }
+    let done = false;
+    const finish = save => {
+      if (done) return;
+      done = true;
+      const raw = inp.value.trim();
+      if (inp.parentElement) inp.parentElement.removeChild(inp);
+      if (badge) badge.style.visibility = '';
+      if (txt) txt.style.visibility = '';
+      if (!save || !raw) return;
+      const jumpTo = t => {
+        if (t == null || !isFinite(t) || !video) return;
+        jumpAligned(t, { onDone: () => { try { mgpToast('已跳转 ' + fmtTC(dispTime())); } catch (e) { } } });
+      };
+      const lib = tcLib();
+      const res = (lib && typeof lib.analyzeTCInput === 'function') ? lib.analyzeTCInput(raw, F) : null;
+      if (!res) {
+        const sec = parseTCInput(raw);
+        if (sec == null) { try { mgpToast('无法识别的时间码：' + raw, true); } catch (e) { } return; }
+        jumpTo(sec); return;
+      }
+      if (!res.ok) { try { mgpToast('无法识别的时间码：' + raw, true); } catch (e) { } return; }
+      if (res.ambiguous) {
+        askTCForm({ options: res.options }, sec => { if (sec != null) jumpTo(sec); });
+        return;
+      }
+      jumpTo(res.sec);
+    };
+    inp.addEventListener('keydown', e => {
+      e.stopPropagation();
+      if (e.isComposing) return;
+      if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+      else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+    });
+    inp.addEventListener('blur', () => setTimeout(() => { if (!tcFormOpen) finish(true); }, 120));
+    inp.addEventListener('mousedown', e => e.stopPropagation());
+    inp.addEventListener('click', e => e.stopPropagation());
+    inp.addEventListener('dblclick', e => e.stopPropagation());
+    inp.addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); });
   }
   // ─── 右键时间码：输入时间码跳转 ───────────────
   // 兼容 hh:mm:ss:ff / mm:ss:ff / mm:ss / hhmmssff / mmssff / mmss，中英文冒号、有无分隔符都可以
@@ -2363,7 +2468,7 @@
     setTimeout(async () => {
       recSilentDiscard = false;
       if (!video) { recRetryStage = 0; recWebmForced = false; return; }
-      try { await jumpAligned(startT); } catch (e) { }
+      try { await jumpAligned(startT, { noUndo: true }); } catch (e) { }
       recRetrying = true;
       try { await toggleRecording(); } catch (e) { }
       recRetrying = false;
@@ -4527,7 +4632,7 @@
       };
       const finish = () => { if (done) return; done = true; cleanup(); resolve(); };
       try { video.pause(); } catch (e) { }
-      jumpAligned(Math.max(0, t), { cancelled: () => batchCancel, onDone: finish });
+      jumpAligned(Math.max(0, t), { cancelled: () => batchCancel, onDone: finish, noUndo: true });
       timer = setTimeout(finish, 5000);   // 整体超时兜底
     });
   }

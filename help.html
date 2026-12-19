@@ -137,7 +137,7 @@ footer{margin:56px 0 0;padding:20px 0 48px;border-top:1px solid var(--line);colo
       <ul>
         <li><b>写备注</b>：点记录行的空白处直接输入，<kbd>Enter</kbd> 保存，<kbd>Shift</kbd>+<kbd>Enter</kbd> 换行，<kbd>Esc</kbd> 取消。</li>
         <li><b>标颜色</b>：标记点右侧的小圆点，点一下设色，再点取消。</li>
-        <li><b>跳转</b>：左键点时间码跳转；右键单击复制紧凑时间码（如 <span class="mono">00391214</span>）。</li>
+        <li><b>跳转</b>：左键单击时间码跳转；右键单击复制紧凑时间码（如 <span class="mono">00391214</span>）；双击（左键或右键）就地编辑该时间码。</li>
       </ul>
     </li>
     <li><b>时间码打偏了？两种改法</b>
@@ -224,11 +224,12 @@ footer{margin:56px 0 0;padding:20px 0 48px;border-top:1px solid var(--line);colo
   <h2>拿到片段表，逐条核对</h2>
   <p class="scene">客户或编导给了你一份<b>片段表 / 记录表</b>，你需要按表里的时间码一条条看过去，并截图留证。</p>
   <ol class="steps">
-    <li><b>导入表格</b>把 <span class="mono">.xlsx</span> 拖进面板，或在「历史记录」里点「导入」。弹窗分三步：
+    <li><b>导入表格</b>把 <span class="mono">.xlsx</span> 拖进面板，或在「历史记录」里点「导入」。也可以点弹窗里的「<b>也可以粘贴文本导入</b>」，把「说明 + 时间码」的纯文本整段粘进去（如 <span class="mono">妙可蓝多解字空1: 00003006</span>，一行一条，表头行会被忽略）。弹窗分三步：
       <ul>
         <li><b>选择文件</b>：可一次拖多个；一个时间码都没识别到时会停在这一步提示原因。</li>
         <li><b>选择工作表</b>：只有一张表时自动跳过；<kbd>↑</kbd> <kbd>↓</kbd> 选择，<kbd>Enter</kbd> 下一步。</li>
         <li><b>确认导入</b>：清单里看到的就是将导入的内容，可直接改时间码和备注、删行或加行，再点「导入 N 条」。</li>
+        <li><b>片段备注自动匹配</b>：片段页签右上角「匹配备注」会把区间内含的标记点备注合并进片段备注（多个备注自动用 / 合并、已有备注不重复），**先弹窗列出每条改法，确认后才写入**。</li>
       </ul>
     </li>
     <li><b>逐条跳转核对</b>在面板里点时间码跳过去看；不准的地方，停在正确的帧，用时间码右侧的 <b>↻</b> 按钮改成当前时间码。</li>
@@ -293,7 +294,7 @@ footer{margin:56px 0 0;padding:20px 0 48px;border-top:1px solid var(--line);colo
     <div class="kgroup"><h4>打点</h4>
       <div class="krow"><span><kbd>I</kbd> <kbd>O</kbd></span><span>入点 / 出点（组成片段）</span></div>
       <div class="krow"><span><kbd>M</kbd></span><span>标记点</span></div>
-      <div class="krow"><span><kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Z</kbd></span><span>撤销上一步（打点 / 备注 / 颜色 / 时间码 / 导入 / 删除）</span></div>
+      <div class="krow"><span><kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Z</kbd></span><span>撤销上一步（打点 / 备注 / 颜色 / 时间码 / 导入 / 删除 / <b>插件触发的跳转</b>）</span></div>
       <div class="krow"><span><kbd>Shift</kbd>+<kbd>I</kbd> <kbd>O</kbd> <kbd>M</kbd></span><span>跳到最近的点</span></div>
       <div class="krow"><span><kbd>Ctrl</kbd>+<kbd>Z</kbd></span><span>面板里同样可撤销（焦点在输入框时会交给输入框自身）</span></div>
     </div>
@@ -321,9 +322,9 @@ footer{margin:56px 0 0;padding:20px 0 48px;border-top:1px solid var(--line);colo
       <div class="krow"><span><kbd>Esc</kbd></span><span>取消输入 / 关闭窗口</span></div>
     </div>
     <div class="kgroup"><h4>顶部时间码</h4>
-      <div class="krow"><span>单击</span><span>编辑时间码（输入后跳转）</span></div>
-      <div class="krow"><span>双击</span><span>复制紧凑时间码</span></div>
-      <div class="krow"><span>右键</span><span>也可打开时间码输入</span></div>
+      <div class="krow"><span>左键单击</span><span>输入时间码跳转</span></div>
+      <div class="krow"><span>右键单击</span><span>复制紧凑时间码</span></div>
+      <div class="krow"><span>双击（左键 / 右键）</span><span>就地编辑当前时间码</span></div>
     </div>
   </div>
 </section>
