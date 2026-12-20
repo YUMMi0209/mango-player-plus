@@ -135,6 +135,16 @@ const MPP = (() => {
     try { return (window.__mgpAPI && typeof window.__mgpAPI.undo === 'function') ? window.__mgpAPI.undo() : { ok: false }; }
     catch (e) { return { ok: false }; }
   }
+  // 仅导入「其他视频」记录时：在页面撤销栈压一个标记（撤销顺序不乱）
+  function fnPushImportMarker() {
+    try {
+      if (window.__mgpAPI && typeof window.__mgpAPI.pushUndoMark === 'function') {
+        window.__mgpAPI.pushUndoMark('导入记录');
+        return true;
+      }
+    } catch (e) { }
+    return false;
+  }
   function fnJump(time) {
     try {
       if (window.__mgpAPI && typeof window.__mgpAPI.jumpTo === 'function') {
@@ -876,12 +886,67 @@ const MPP = (() => {
       }
       else if (!e.altKey && !e.shiftKey && k === 'z') {
         e.preventDefault();
-        execInPage(fnUndo).then(r => {
-          if (r && r.ok) { panelToast('已撤销' + (r.reason ? '：' + r.reason : '')); load(true); }
-          else panelToast('没有可撤销的操作');
+        execInPage(fnUndo).then(async r => {
+          if (r && r.ok) {
+            panelToast('已撤销' + (r.reason ? '：' + r.reason : ''));
+            if (/导入/.test(String(r.reason || ''))) {
+              // 撤销的是导入：把「其他视频」的导入明细也一起还原
+              const entry = importUndoStack.pop();
+              if (entry && entry.entries && entry.entries.length) await restoreImportedEntries(entry.entries);
+              if (els.historyMenu && !els.historyMenu.hidden) loadHistory();
+            }
+            load(true);
+          } else panelToast('没有可撤销的操作');
         }).catch(() => panelToast('撤销失败'));
       }
     });
+  }
+
+  // ─── 导入撤销 ───────────────────────────────
+  // 每次导入在页面撤销栈里都有一条（导入当前视频用 importLogs 的压栈；只导入其他视频用 fnPushImportMarker），
+  // 这里记录「其他视频」导入明细在导入前的快照，撤销时按顺序还原。
+  let importUndoStack = [];
+  async function restoreImportedEntries(entries) {
+    if (!entries || !entries.length) return;
+    try {
+      const cur = await chrome.storage.local.get('mpp_imported').catch(() => ({}));
+      const map = (cur.mpp_imported && typeof cur.mpp_imported === 'object') ? cur.mpp_imported : {};
+      entries.forEach(e => {
+        if (!e || !e.key) return;
+        if (e.before) map[e.key] = e.before;
+        else delete map[e.key];
+      });
+      await chrome.storage.local.set({ mpp_imported: map });
+    } catch (e) { }
+  }
+  async function undoImportEntry(entry) {
+    if (!entry) return;
+    const idx = importUndoStack.indexOf(entry);
+    if (idx >= 0) importUndoStack.splice(idx, 1);
+    let r = null;
+    try { r = await execInPage(fnUndo); } catch (e) { }
+    if (r && r.ok) {
+      if (/导入/.test(String(r.reason || ''))) {
+        await restoreImportedEntries(entry.entries);
+        panelToast('已撤销导入');
+        load(true);
+        if (els.historyMenu && !els.historyMenu.hidden) loadHistory();
+      } else {
+        // 撤销的是别的操作（期间又打了点等）：不动导入明细，按普通撤销处理
+        panelToast('已撤销' + (r.reason ? '：' + r.reason : ''));
+        load(true);
+      }
+      return;
+    }
+    // 页面没有对应步骤：只还原导入明细
+    if (entry.entries && entry.entries.length) {
+      await restoreImportedEntries(entry.entries);
+      panelToast('已撤销导入');
+      load(true);
+      if (els.historyMenu && !els.historyMenu.hidden) loadHistory();
+    } else {
+      panelToast('没有可撤销的导入');
+    }
   }
 
   // ─── 数据加载 ───────────────────────────────
@@ -1062,9 +1127,6 @@ const MPP = (() => {
       renderIO(els.ioList);
     }
     updateSel();
-    if (els.btnMatchNotes) {
-      els.btnMatchNotes.hidden = !((logs.marks && logs.marks.length) || (logs.inOut && logs.inOut.length));
-    }
     restoreScroll();
     if (batchHi) paintBatchHi();   // 列表重建后保持批量高亮
   }
@@ -1091,8 +1153,9 @@ const MPP = (() => {
         if (!rows.length) return;
         rows.forEach(r => {
           r.classList.add('run');
+          r.classList.add('newly');
           clearTimeout(r.__newFlash);
-          r.__newFlash = setTimeout(() => { try { r.classList.remove('run'); } catch (e) { } }, 2000);
+          r.__newFlash = setTimeout(() => { try { r.classList.remove('run'); r.classList.remove('newly'); } catch (e) { } }, 2000);
         });
         try { rows[rows.length - 1].scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch (e) { }
       }, 40);
@@ -1194,15 +1257,16 @@ const MPP = (() => {
   function updateSel() {
     const n = sel.mk.size + sel.io.size;
     if (els.selCount) els.selCount.textContent = '已选' + n + '条记录';
-    if (els.btnClear) els.btnClear.disabled = n === 0;
+  if (els.btnMatchNotes) els.btnMatchNotes.disabled = n === 0;
+  if (els.btnClear) els.btnClear.disabled = n === 0;
     if (els.btnExport) els.btnExport.disabled = n === 0;
-    // v2.0：计时器统计已选中的入点到出点记录；未选中任何入出点则不显示
+    // 计时：已选中的片段（入点到出点）总时长；没有勾选也显示「共0s」
     if (els.sumIo) {
       const selIo = logs.inOut.filter((u, i) => sel.io.has(i));
-      els.sumIo.textContent = selIo.length
-        ? fmtDur(selIo.reduce((a, u) => a + (u.outTime - u.inTime), 0)) + 's'
-        : '';
-      if (els.sumSep) els.sumSep.hidden = !selIo.length;
+      els.sumIo.textContent = '共' + (selIo.length
+        ? fmtDur(selIo.reduce((a, u) => a + (u.outTime - u.inTime), 0))
+        : '0') + 's';
+      if (els.sumSep) els.sumSep.hidden = true;
     }
     // 「全选」高亮按当前可见（搜索过滤后）的记录判断
     document.querySelectorAll('.sec-head .tag').forEach(tag => {
@@ -2848,10 +2912,13 @@ const MPP = (() => {
       panelToast('未导入：当前页面无法访问视频，或时间码与已有记录重复');
       return false;
     }
-    panelToast('已导入 ' + added + ' 条记录'
+    const msg = '已导入 ' + added + ' 条记录'
       + (total > marks.length ? '（' + (total - marks.length) + ' 条同时刻已合并）' : '')
       + (skipped > 0 && !total ? '' : (skipped > 0 ? '（' + skipped + ' 行时间码无效已跳过）' : ''))
-      + (added < marks.length ? '（' + (marks.length - added) + ' 条重复已跳过）' : ''));
+      + (added < marks.length ? '（' + (marks.length - added) + ' 条重复已跳过）' : '');
+    const entry = { entries: [], pageAdded: added };
+    importUndoStack.push(entry);
+    panelToast(msg, { action: { label: '撤销', fn: () => { undoImportEntry(entry); } } });
     load(true);
     return true;
   }
@@ -3057,8 +3124,10 @@ const MPP = (() => {
     const cur = await chrome.storage.local.get('mpp_imported').catch(() => ({}));
     const base = (cur.mpp_imported && typeof cur.mpp_imported === 'object') ? cur.mpp_imported : {};
     let impAdded = 0;
+    const impSnap = [];
     Object.keys(groups).forEach(key => {
       if (key === pageKey) return;
+      impSnap.push({ key: key, before: base[key] ? JSON.parse(JSON.stringify(base[key])) : null });
       const rs = groups[key];
       const first = rs[0];
       const entry = base[key] || { title: first.title || '', url: first.url || '', marks: [], inOut: [] };
@@ -3089,7 +3158,12 @@ const MPP = (() => {
       base[key] = entry;
     });
     if (impAdded) await chrome.storage.local.set({ mpp_imported: base }).catch(() => { });
-    panelToast('已导入 ' + Object.keys(groups).length + ' 个视频 · ' + (pageAdded + impAdded) + ' 条记录');
+    // 只导入其他视频时页面没有压栈：补一个标记，保证 Z / 撤销按顺序生效
+    if (!pageAdded) { try { await execInPage(fnPushImportMarker); } catch (e) { } }
+    const impEntry = { entries: impSnap, pageAdded: pageAdded };
+    importUndoStack.push(impEntry);
+    panelToast('已导入 ' + Object.keys(groups).length + ' 个视频 · ' + (pageAdded + impAdded) + ' 条记录',
+      { action: { label: '撤销', fn: () => { undoImportEntry(impEntry); } } });
     if (qcFiles.length) {
       try {
         await openQcImport({ files: qcFiles });
@@ -3117,23 +3191,15 @@ const MPP = (() => {
     if (!parts.length) return before;
     return parts.join(' & ');
   }
-  function proposeClipNotes() {
+  // 按「勾选的记录」生成匹配建议：选中标记 → 从包含它的片段里找备注；选中片段 → 从区间内的标记里找备注
+  function proposeMatch() {
     const mk = (logs && logs.marks) || [];
     const io = (logs && logs.inOut) || [];
     const out = [];
-    // ① 片段 ← 区间内的标记
-    io.forEach((u, i) => {
-      const a = Number(u.inTime), b = Number(u.outTime);
-      if (!isFinite(a) || !isFinite(b) || b < a) return;
-      const inside = mk.filter(m => m && m.note && isFinite(m.time) && m.time >= a - 0.001 && m.time <= b + 0.001);
-      if (!inside.length) return;
-      const before = String(u.note || '').trim();
-      const after = mergeNotes(before, inside.map(m => m.note));
-      if (after === before) return;
-      out.push({ type: 'io', i: i, tc: (u.inTC || '') + ' – ' + (u.outTC || ''), before: before, after: after });
-    });
-    // ② 标记 ← 包含它的片段
-    mk.forEach((m, i) => {
+    const selMk = [...sel.mk].sort((a, b) => a - b);
+    const selIo = [...sel.io].sort((a, b) => a - b);
+    selMk.forEach(i => {
+      const m = mk[i];
       if (!m || !isFinite(m.time)) return;
       const covers = io.filter(u => u && u.note && isFinite(u.inTime) && isFinite(u.outTime) && u.outTime >= u.inTime
         && m.time >= u.inTime - 0.001 && m.time <= u.outTime + 0.001);
@@ -3141,7 +3207,24 @@ const MPP = (() => {
       const before = String(m.note || '').trim();
       const after = mergeNotes(before, covers.map(u => u.note));
       if (after === before) return;
-      out.push({ type: 'mk', i: i, tc: m.tc || '', before: before, after: after });
+      out.push({
+        type: 'mk', i: i, tc: m.tc || '', before: before, after: after,
+        sources: covers.map(u => '片段 ' + (u.inTC || '') + '–' + (u.outTC || ''))
+      });
+    });
+    selIo.forEach(i => {
+      const u = io[i];
+      const a = Number(u && u.inTime), b = Number(u && u.outTime);
+      if (!u || !isFinite(a) || !isFinite(b) || b < a) return;
+      const inside = mk.filter(m => m && m.note && isFinite(m.time) && m.time >= a - 0.001 && m.time <= b + 0.001);
+      if (!inside.length) return;
+      const before = String(u.note || '').trim();
+      const after = mergeNotes(before, inside.map(m => m.note));
+      if (after === before) return;
+      out.push({
+        type: 'io', i: i, tc: (u.inTC || '') + ' – ' + (u.outTC || ''), before: before, after: after,
+        sources: inside.map(m => '标记 ' + (m.tc || ''))
+      });
     });
     return out;
   }
@@ -3154,40 +3237,67 @@ const MPP = (() => {
       m.className = 'mpp-mask';
       m.innerHTML =
         '<div class="mpp-modal wide match-modal">' +
-          '<div class="mpp-modal-title">自动匹配备注</div>' +
-          '<div class="mpp-modal-msg">有 ' + list.length + ' 条备注可以互相匹配（多个备注用 & 合并），确认后写入：</div>' +
-          '<div class="match-list">' + list.map(x =>
-            '<div class="match-row"><span class="match-kind ' + (x.type === 'mk' ? 'mk' : 'io') + '">' + (x.type === 'mk' ? '标记' : '片段') + '</span>' +
-            '<span class="match-tc mono">' + esc(x.tc) + '</span>' +
-            '<span class="match-before">' + (x.before ? esc(x.before) : '<i class="dim">（无备注）</i>') + '</span>' +
-            '<span class="match-arrow">→</span>' +
-            '<span class="match-after">' + esc(x.after) + '</span></div>'
+          '<div class="mpp-modal-title">匹配备注</div>' +
+          '<div class="mpp-modal-msg">按勾选的记录匹配到 ' + list.length + ' 条备注（可用 & 合并）；可修改「匹配后」内容，并勾选要生效的记录：</div>' +
+          '<div class="match-list">' + list.map((x, k) =>
+            '<div class="match-row" data-k="' + k + '">' +
+              '<label class="match-chk"><input type="checkbox" class="mchk" checked></label>' +
+              '<div class="match-main">' +
+                '<div class="match-head">' +
+                  '<span class="match-kind ' + (x.type === 'mk' ? 'mk' : 'io') + '">' + (x.type === 'mk' ? '标记' : '片段') + '</span>' +
+                  '<span class="match-tc mono">' + esc(x.tc) + '</span>' +
+                  '<span class="match-src" title="' + esc((x.sources || []).join('、')) + '">来自 ' + esc((x.sources || []).join('、')) + '</span>' +
+                '</div>' +
+                '<div class="match-line"><span class="match-lbl">原备注</span>' +
+                  (x.before ? '<span class="match-before">' + esc(x.before) + '</span>' : '<i class="match-before dim">（无备注）</i>') + '</div>' +
+                '<div class="match-line"><span class="match-lbl">匹配后</span>' +
+                  '<textarea class="match-input" rows="2" spellcheck="false">' + esc(x.after) + '</textarea></div>' +
+              '</div>' +
+            '</div>'
           ).join('') + '</div>' +
           '<div class="mpp-modal-actions">' +
             '<button type="button" class="mpp-cancel">取消</button>' +
-            '<button type="button" class="mpp-ok">应用 ' + list.length + ' 条</button>' +
+            '<button type="button" class="mpp-ok">应用所选</button>' +
           '</div>' +
         '</div>';
       document.body.appendChild(m);
       const done = v => { m.remove(); resolve(v); };
-      m.querySelector('.mpp-cancel').addEventListener('click', () => done(false));
-      m.querySelector('.mpp-ok').addEventListener('click', () => done(true));
-      m.addEventListener('click', e => { if (e.target === m) done(false); });
-      const onKey = e => { if (e.key === 'Escape') { document.removeEventListener('keydown', onKey); done(false); } };
+      // 勾选切换：未勾选的行变淡
+      m.querySelectorAll('.match-row').forEach(row => {
+        const box = row.querySelector('.mchk');
+        if (box) box.addEventListener('change', () => row.classList.toggle('off', !box.checked));
+      });
+      m.querySelector('.mpp-cancel').addEventListener('click', () => done(null));
+      m.querySelector('.mpp-ok').addEventListener('click', () => {
+        const picked = [];
+        m.querySelectorAll('.match-row').forEach(row => {
+          const box = row.querySelector('.mchk');
+          if (!box || !box.checked) return;
+          const k = parseInt(row.dataset.k, 10);
+          const x = list[k];
+          if (!x) return;
+          const ta = row.querySelector('.match-input');
+          picked.push({ type: x.type, i: x.i, value: ta ? ta.value.trim() : x.after });
+        });
+        if (!picked.length) { panelToast('没有勾选要应用的记录'); return; }
+        done(picked);
+      });
+      m.addEventListener('click', e => { if (e.target === m) done(null); });
+      const onKey = e => { if (e.key === 'Escape') { document.removeEventListener('keydown', onKey); done(null); } };
       document.addEventListener('keydown', onKey);
     });
   }
   async function matchClipNotes() {
-    const list = proposeClipNotes();
-    if (!list.length) { panelToast('没有需要匹配的备注'); return; }
-    const ok = await matchNotesDlg(list);
-    if (!ok) return;
+    const list = proposeMatch();
+    if (!list.length) { panelToast('勾选的记录没有可匹配的备注'); return; }
+    const picked = await matchNotesDlg(list);
+    if (!picked) return;
     let done = 0;
-    for (const x of list) {
+    for (const x of picked) {
       const rec = x.type === 'mk' ? logs.marks[x.i] : logs.inOut[x.i];
       if (!rec) continue;
       try {
-        const ok2 = await execInPage(fnSetNote, [x.type, x.i, x.after, fpOf(x.type, rec)]);
+        const ok2 = await execInPage(fnSetNote, [x.type, x.i, x.value, fpOf(x.type, rec)]);
         if (ok2) done++;
       } catch (e) { }
     }

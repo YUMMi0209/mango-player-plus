@@ -171,11 +171,11 @@
     try { titles = localStorage.getItem('mpp_titles') || ''; } catch (e) { }
     return JSON.stringify({ marks: logs.marks, inOut: logs.inOut, titles: titles });
   }
-  function pushUndo(reason) {
+  function pushUndo(reason, force) {
     try {
       const snap = undoSnapshot();
       const top = undoStack[undoStack.length - 1];
-      if (top && top.snap === snap) return;
+      if (!force && top && top.snap === snap) return;
       undoStack.push({ snap: snap, reason: reason || '' });
       if (undoStack.length > UNDO_MAX) undoStack.shift();
     } catch (e) { }
@@ -2710,7 +2710,8 @@
     // 录制作暂不支持在线广告：检测到悬浮广告时在开始录制时提示一下
     let hasAdNow = false;
     try { hasAdNow = adOverlayList().length > 0; } catch (e) { }
-    mgpToast((atIn ? '从入点录制 → 到出点自动停止' : '录制开始') + (hasAdNow ? '（暂不支持在线广告）' : ''), true);
+    mgpToast(atIn ? '从入点录制 → 到出点自动停止' : '录制开始', true);
+    if (hasAdNow) mgpAdToast('暂不支持在线广告');
     if (video.paused) video.play().catch(()=>{});
     video.addEventListener('seeking', onSeekBlock, true);
     // 画中画保持录制（需用户手势）：页面切后台后视频在 PiP 窗口继续渲染，录制画面不冻结
@@ -3266,6 +3267,28 @@
     toastTimer = setTimeout(() => { toastEl.style.opacity = '0'; }, 5000);
   }
   function mgpHideToast() { if (toastEl) toastEl.style.opacity = '0'; }
+  // 「暂不支持在线广告」独立提示：不与主 Toast 合并、也互不覆盖（独立元素，位置在主 Toast 上方）
+  let adToastEl = null, adToastTimer = null;
+  function mgpAdToast(msg) {
+    try {
+      if (!adToastEl || !adToastEl.isConnected) {
+        adToastEl = document.createElement('div');
+        adToastEl.id = 'mgp-toast-ad';
+        adToastEl.style.cssText = 'position:fixed;bottom:132px;left:0;right:0;margin:0 auto;width:fit-content;max-width:calc(100% - 32px);' +
+          'box-sizing:border-box;text-align:center;background:rgba(17,17,20,.94);color:#fff;padding:9px 16px;border-radius:999px;' +
+          'font:500 12.5px/1.4 "Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif;' +
+          'border:1px solid rgba(255,95,0,.55);box-shadow:0 8px 28px rgba(0,0,0,.45);z-index:2147483646;pointer-events:none;' +
+          'opacity:0;transition:opacity .18s;';
+        document.body.appendChild(adToastEl);
+      } else if (adToastEl.parentElement) {
+        document.body.appendChild(adToastEl);
+      }
+      adToastEl.textContent = msg;
+      adToastEl.style.opacity = '1';
+      clearTimeout(adToastTimer);
+      adToastTimer = setTimeout(() => { try { adToastEl.style.opacity = '0'; } catch (e) { } }, 2600);
+    } catch (e) { }
+  }
   function downloadBlob(blob, name) {
     const u = URL.createObjectURL(blob), a = document.createElement('a');
     a.href = u; a.download = name; document.body.appendChild(a); a.click();
@@ -3378,7 +3401,8 @@
     fsWake();
     moveTCDown();
     syncFsProgress();
-    mgpToast('网页全屏（ESC 退出）' + ((adFullscreenShots && adFullscreenShots.length) ? '（暂不支持在线广告）' : ''), true);
+    mgpToast('网页全屏（ESC 退出）', true);
+    if (adFullscreenShots && adFullscreenShots.length) mgpAdToast('暂不支持在线广告');
     // 全屏里若正应用着颜色查找表：容器尺寸变了，重新按新窗口摆一遍画布（画布是 fixed 铺满窗口的）
     if (window.MPGLut && window.MPGLut.isOn()) { try { window.MPGLut.rebind(v); } catch (e) { } }
     return true;
@@ -5278,6 +5302,8 @@
     // 撤销（Ctrl+Z / z）：面板与页面共用同一栈
     undo() { return doUndo(); },
     canUndo() { return undoStack.length; },
+    // 面板导入「其他视频」的记录时，在页面撤销栈压一个标记：Z 能按顺序撤销到这次导入
+    pushUndoMark(reason) { pushUndo(reason || '导入记录', true); return true; },
     removeLogs(selObj) {
       pushUndo('删除记录');
       let removed = 0;
