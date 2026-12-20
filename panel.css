@@ -481,6 +481,7 @@ footer button.icon-btn,#btn-all,#btn-clear,#btn-search{width:34px;padding:0;disp
 #sel-count{font-size:11.5px;color:var(--muted);white-space:nowrap;display:inline-flex;align-items:center;gap:5px;line-height:1;font-variant-numeric:tabular-nums}
 .sum-sep{display:none!important}
 .sum-line{font-size:11.5px;font-weight:700;color:var(--orange);line-height:1;white-space:nowrap;font-variant-numeric:tabular-nums}
+.sum-line.zero{font-weight:400;color:var(--muted)}
 #btn-clear{margin-left:auto}
 #btn-clear:hover:not(:disabled){background:var(--btn-h);color:var(--danger)}
 #btn-export{flex-shrink:0;padding:0 18px;background:var(--primary);color:var(--on-orange);font-weight:700;box-shadow:var(--primary-bevel);}

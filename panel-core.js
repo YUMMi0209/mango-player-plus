@@ -1263,9 +1263,11 @@ const MPP = (() => {
     // 计时：已选中的片段（入点到出点）总时长；没有勾选也显示「共0s」
     if (els.sumIo) {
       const selIo = logs.inOut.filter((u, i) => sel.io.has(i));
-      els.sumIo.textContent = '共' + (selIo.length
-        ? fmtDur(selIo.reduce((a, u) => a + (u.outTime - u.inTime), 0))
-        : '0') + 's';
+      const dur = selIo.reduce((a, u) => a + (u.outTime - u.inTime), 0);
+      const zero = !selIo.length || !(dur > 0);
+      els.sumIo.textContent = '共' + (zero ? '0' : fmtDur(dur)) + 's';
+      // 时长为 0 时颜色 / 字重与「已选0条记录」一致（不高亮成橙色）
+      els.sumIo.classList.toggle('zero', zero);
       if (els.sumSep) els.sumSep.hidden = true;
     }
     // 「全选」高亮按当前可见（搜索过滤后）的记录判断
