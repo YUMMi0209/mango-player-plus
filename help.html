@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>芒着拉片 | MG Player+ beta v5.1.1 使用教程</title>
+<title>芒着拉片 | MG Player+ v5.1.1 使用教程</title>
 <style>
 :root{
   --bg:#111214;--card:#1a1b1e;--line:#2c2d32;--row:#232428;--text:#f2f2f3;--muted:#a6a7ae;--faint:#6f7077;
@@ -145,7 +145,7 @@ footer{margin:56px 0 0;padding:20px 0 48px;border-top:1px solid var(--line);colo
       <ul>
         <li><b>对着画面校准</b>：把画面停在正确的那一帧，鼠标移到要改的时间码上，右侧出现 <b>↻</b> 小按钮，点一下就换成当前播放的时间码。标记点、片段的入点和出点都可以这样改；片段改完会重算时长，入点不能晚于出点。</li>
         <li><b>手动输入</b>：右键<b>双击</b>时间码就地编辑，<kbd>Enter</kbd> 保存、<kbd>Esc</kbd> 取消。</li>
-        <li><b>跳转与你的操作</b>：插件跳转后如果立即点击 / 按键 / 滚轮，插件会立刻让出控制，不再继续对齐或暂停你的播放。</li>
+        <li><b>跳转与你的操作</b>：跳转会先落到时间码所指的那一帧，并在落点后短暂复核；站点播放器若随后异步把画面挪走，插件会自动补一次（仅一次；用户点击 / 按键 / 滚轮立即让出控制）。大跨度跳转同样按新帧校验落点。</li>
       </ul>
     </li>
     <li><b>勾选并导出</b>勾选要交的记录（<kbd>Ctrl</kbd>+<kbd>A</kbd> 全选 / 取消），底部两行显示「已选 N 条记录 / 共 Xs」（没勾选也显示「已选0条记录 / 共0s」，时长为 0 时颜色与「已选0条记录」一致、不高亮）。点「导出」，得到含「标记 | Mark」「片段 | Clip」两张表的 <span class="mono">.xlsx</span>。</li>
@@ -351,7 +351,7 @@ footer{margin:56px 0 0;padding:20px 0 48px;border-top:1px solid var(--line);colo
   <details><summary>换集后记录会丢吗</summary><div class="body">不会。每条记录都挂在对应分集下，面板会自动切换；「历史记录」里可以随时跳回任意分集。</div></details>
 </section>
 
-<footer><span>芒着拉片 | MG Player+ beta v5.1.1</span><span>YUMMi</span></footer>
+<footer><span>芒着拉片 | MG Player+ v5.1.1</span><span>YUMMi</span></footer>
 </main>
 <script src="help.js"></script>
 </body>

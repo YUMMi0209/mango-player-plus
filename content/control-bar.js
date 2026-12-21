@@ -1102,76 +1102,151 @@
     if (!v || t == null || !isFinite(t) || t < 0) return false;
     const F = FPS > 0 ? FPS : 25;
     const dur = (v.duration && isFinite(v.duration)) ? v.duration : 0;
-    // 目标帧 = 时间码所指的那一帧：fmtTC 用 floor 判定帧号，跳转也必须落到同一帧，
-    // 否则「记录显示第 N 帧、跳过去落在第 N+1 帧」（时间值落在帧中点时 round 会偏一帧）
+    // 目标帧 = 时间码所指的那一帧：fmtTC 用 floor 判定帧号，跳转也必须落到同一帧
     let frameStart = Math.floor(t * F + 1e-6) / F;
     if (dur > 0) frameStart = Math.min(frameStart, Math.max(0, dur - 1 / F));
+    const targetFrame = Math.round(frameStart * F);
     const pauseAfter = !(opts && opts.keepPlaying);
     const done = opts && opts.onDone;
     const cancelled = opts && opts.cancelled;
     const isCancelled = () => { try { return !!(cancelled && cancelled()); } catch (e) { return false; } };
-    let tries = 0, ended = false, finished = false;
+    let tries = 0, ended = false, finished = false, lateUsed = 0, lateSame = 0, shift = 0, seq = 0;
     const finish = () => { if (finished) return; finished = true; ended = true; if (done) { try { done(); } catch (e) { } } };
-    let seekTarget = null;   // 本次 seek 实际写入的目标（与落点相减 = 播放器吸附量）
-    const seek = extra => {
+    // 视频时间 → 媒体时间 currentTime：片源首帧 PTS 不一定为 0，加上实测偏移后首跳就能落准
+    const toMedia = videoTime => {
+      let tt = videoTime + (ptsOffsetVerified ? ptsOffset : 0);
+      if (dur > 0) tt = Math.min(tt, Math.max(0, dur - 0.5 / F));
+      const lo = getSeekableStart();
+      return Math.max(lo, tt);
+    };
+    // 是否已有「本次 seek 之后上屏」的帧（防止大跨度跳转时拿旧帧 / 中间帧反解目标）
+    const frameFresh = wall => {
+      const fi = lastFrameInfo;
+      return !!(fi && fi.mediaTime != null && fi.presentedAt >= wall - 20);
+    };
+    const seek = shiftSec => {
+      if (ended) return;
+      if (isCancelled() || stale()) { finish(); return; }
+      seq++;
+      const mySeq = seq;
       tries++;
-      let target = frameStart + (extra || 0);
-      // 首跳取「帧中点」：比帧起点 + 1e-4 更抗播放器的小幅吸附（差 1~10ms 也仍在目标帧内）
-      if (tries === 1) target = frameStart + 0.45 / F;
-      if (dur > 0) target = Math.min(target, Math.max(0, dur - 1 / F / 2));
-      seekTarget = target;
+      // 首跳取「帧中点」：比帧起点更抗播放器的小幅吸附（差 1~10ms 也仍在目标帧内）
+      const target = toMedia(frameStart + 0.45 / F + (shiftSec || 0));
+      const seekAt = Date.now();
+      const wall = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+      let settled = false, fallback = 0, lateTimer = 0, notSeekingAt = 0, freshMT = null, seekedSeen = false;
       if (pauseAfter) { try { v.pause(); resetSpeed(); } catch (e) { } }
-      let settled = false;
-      let fallback = 0;
-      const verify = () => {
-        if (settled || ended) return;
-        settled = true;
+      const cleanup = () => {
         try { v.removeEventListener('seeked', onSeeked); } catch (e) { }
-        clearTimeout(fallback);
-        // 先就地实测首帧 PTS 偏移：偏移没测出来（或过期）时直接用 mediaTime 当视频时间，
-        // 会把「源片首帧偏移」误当成「播放器吸附」，反解出偏了好几帧的目标（表现为跳转提前好几帧）
+        clearTimeout(fallback); clearTimeout(lateTimer);
+      };
+      // 本次 seek 的「新帧」：全局 rVFC 最新（含站点之后的异步校正）最准；没有再用本次回调带回的值
+      const freshMedia = () => {
+        if (frameFresh(wall)) return lastFrameMediaTime;
+        if (freshMT != null) return freshMT;
+        return null;
+      };
+      const lateCheck = () => {
+        if (ended) return;
+        if (isCancelled() || stale()) { finish(); return; }
+        if (mySeq !== seq) return;
+        if (v.seeking) { lateTimer = setTimeout(lateCheck, 60); return; }
+        const fm = freshMedia();
+        if (fm == null) { finish(); return; }
+        lastFrameMediaTime = fm;
         measurePtsOffsetAtSeek();
-        // 与实际渲染帧比对：mediaTime 是**媒体时间**，减去首帧 PTS 偏移才是与时间码同一口径的
-        // 「视频时间」（片源首帧 PTS 不为 0 时两者差 2~3 帧）
-        const mt = (lastFrameMediaTime == null) ? null : (lastFrameMediaTime - ptsOffset);
-        const err = (mt == null) ? 0 : (frameStart - mt);       // >0：落早了
-        // 判定「落点是不是目标帧」按帧号比，而不是误差 <1 帧就放行：
-        // 早 1 帧 / 晚 1 帧都会让时间码整体偏一帧 —— 之前接受 |err| <= 1 帧，
-        // 于是「落晚一帧」也被当成正确落点，还拿它去校准 PTS 偏移，把整条时间码
-        // 基准永久挪前一帧（表现为之后所有跳转都比目标时间码早一帧）
-        const targetFrame = Math.floor(frameStart * F + 1e-6);
-        const landedFrame = (mt == null) ? null : Math.floor(mt * F + 1e-6);
-        const onTarget = (landedFrame == null) || (landedFrame === targetFrame);
-        if (!onTarget && tries < 2 && !stale()) {
-          // 用「实测吸附量」反解下一次目标：播放器把 seek 固定平移 snap 秒时，
-          // 只要把目标挪到「目标帧 + 0.2 帧 − snap」，落点就必然回到目标帧内。
-          // 这样早吸附 / 晚吸附都能收敛（早先只处理「落早」，落晚的会被误当正确落点）
-          const snap = (mt == null || seekTarget == null) ? 0 : (mt - seekTarget);
-          seek(0.45 / F - snap);
+        const lf = Math.floor((fm - ptsOffset) * F + 1e-6);
+        if (lf === targetFrame) { finish(); return; }
+        // 站点播放器常在我们核对完后异步校正一次 seek（把画面挪早一帧）：
+        // 先用同一目标再落一次（一次性校正），仍偏再按实测帧差补偿（持续吸附）
+        if (tries < 5) {
+          if (lateSame < 1) { lateSame++; cleanup(); seek(shift); return; }
+          shift += (targetFrame - lf) / F;
+          cleanup();
+          seek(shift);
           return;
-        }
-        // 只有真的落在目标帧上，才用这次落点校准「首帧 PTS 偏移」
-        if (onTarget && mt != null) {
-          frameBasisExact = true;
-          setPtsOffsetFrom(lastFrameMediaTime, frameStart);
         }
         finish();
       };
+      const verify = () => {
+        if (ended || settled) return;
+        if (isCancelled() || stale()) { finish(); return; }
+        if (mySeq !== seq) return;
+        if (Date.now() - seekAt > 15000) { cleanup(); finish(); return; }   // 整体兜底，避免卡死调用方
+        if (v.seeking) { fallback = setTimeout(verify, 40); return; }       // 还在 seek：继续等
+        const fm = freshMedia();
+        if (fm == null) {
+          if (!notSeekingAt) notSeekingAt = Date.now();
+          if (Date.now() - notSeekingAt < 700) { fallback = setTimeout(verify, 30); return; }
+          cleanup(); finish(); return;   // 拿不到新帧：不猜、不动画面
+        }
+        settled = true;
+        cleanup();
+        // 边播边跳：只为定位，不追求停帧精度，也不再校正（否则会跟播放抢）
+        if (!pauseAfter) {
+          lastFrameMediaTime = fm;
+          try { frameBasisExact = false; } catch (e) { }
+          finish();
+          return;
+        }
+        lastFrameMediaTime = fm;
+        measurePtsOffsetAtSeek();
+        const mt = fm - ptsOffset;
+        const landedFrame = Math.floor(mt * F + 1e-6);
+        if (landedFrame !== targetFrame) {
+          if (tries < 5) {
+            // 直接用「目标帧 − 落点帧」修正，不再混用媒体时间与视频时间的吸附量
+            shift += (targetFrame - landedFrame) / F;
+            seek(shift);
+            return;
+          }
+          finish();
+          return;
+        }
+        // 只有真的落在目标帧上，才用这次落点校准「首帧 PTS 偏移」
+        frameBasisExact = true;
+        setPtsOffsetFrom(fm, frameStart);
+        // 落点正确后再短等一拍复核（站点可能随后异步校正，把画面挪早一帧）
+        if (lateUsed < 4 && tries < 5) {
+          lateUsed++;
+          lateTimer = setTimeout(lateCheck, 220);
+        } else {
+          finish();
+        }
+      };
       const onSeeked = () => {
-        // seeked 之后还要等新的一帧真正渲染出来，rVFC 是最可靠的信号
+        seekedSeen = true;
+        if (ended) return;
+        // seeked 后还要等新的一帧真正渲染出来，rVFC 是最可靠的信号
         if (typeof v.requestVideoFrameCallback === 'function') {
-          try { v.requestVideoFrameCallback(() => setTimeout(verify, 40)); } catch (e) { setTimeout(verify, 160); }
-        } else setTimeout(verify, 200);
+          try {
+            v.requestVideoFrameCallback((now, meta) => {
+              if (meta && meta.mediaTime != null) freshMT = meta.mediaTime;
+              setTimeout(verify, 20);
+            });
+          } catch (e) { setTimeout(verify, 120); }
+        } else setTimeout(verify, 120);
       };
       try {
         v.addEventListener('seeked', onSeeked);
         v.currentTime = target;
       } catch (e) {
-        try { v.removeEventListener('seeked', onSeeked); } catch (x) { }
+        cleanup();
         finish();
         return;
       }
-      fallback = setTimeout(verify, (opts && opts.verifyMs) || 650);
+      // 兜底：seeked 没派发 / 派发过慢时轮询（大跨度跳转本身可能需要 >1s，不能提前核对旧帧）
+      const fallbackPoll = () => {
+        if (ended || settled || mySeq !== seq) return;
+        if (isCancelled() || stale()) { finish(); return; }
+        if (Date.now() - seekAt > 15000) { cleanup(); finish(); return; }
+        if (!seekedSeen && Date.now() - seekAt < ((opts && opts.verifyMs) || 1500)) {
+          fallback = setTimeout(fallbackPoll, 80);
+          return;
+        }
+        verify();
+      };
+      fallback = setTimeout(fallbackPoll, 80);
     };
     seek(0);
     return true;
@@ -5344,6 +5419,28 @@
     }
     return (idx != null && arr[idx]) ? idx : -1;
   }
+  // 颜色保存：color = 单个 hex / hex 数组 / null；先校验记录与颜色，再压撤销栈
+  function apiSetMarkColor(i, color, fp) {
+    const at = resolveRecord(logs.marks, 'mk', i, fp);
+    if (at < 0) { try { mgpToast('这条记录已不存在，请刷新面板', true); } catch (e) { } return false; }
+    let list;
+    if (color === null || color === undefined) list = [];
+    else if (Array.isArray(color)) list = color.filter(x => typeof x === 'string' && x);
+    else if (typeof color === 'string') list = [color];
+    else return false;
+    pushUndo('修改颜色');
+    setMarkColorsOn(logs.marks[at], list);
+    saveLogs();
+    const names = markColorsOf(logs.marks[at]).map(c => {
+      const k = Object.keys(MARK_COLORS).find(k => MARK_COLORS[k] === c);
+      return k ? MARK_COLOR_NAMES[k] : '自定义色';
+    });
+    try {
+      mgpToast(names.length > 1 ? ('标记点颜色：' + names.join('、'))
+        : (names.length === 1 ? ('标记点已设为 ' + names[0] + '色') : '已清除标记颜色'));
+    } catch (e) { }
+    return true;
+  }
   window.__mgpAPI = {
     getRealtime() { return rtOn(); },
     setRealtime(on) { return setRtTime(on); },
@@ -5411,34 +5508,9 @@
     },
     // fp（可选）= 记录指纹：优先用它定位，找不到就返回 false（不按序号乱写）
     // 颜色支持多个：color = 单个 hex / hex 数组 / null（清空）
-    setMarkColor(i, color, fp) {
-      const at = resolveRecord(logs.marks, 'mk', i, fp);
-      if (at >= 0) pushUndo('修改颜色');
-      if (at < 0) { try { mgpToast('这条记录已不存在，请刷新面板', true); } catch (e) { } return false; }
-      if (color === null || color === undefined) {
-        setMarkColorsOn(logs.marks[at], []);
-        saveLogs();
-        try { mgpToast('已清除标记颜色'); } catch (e) { }
-        return true;
-      }
-      if (Array.isArray(color)) {
-        const list = color.filter(x => typeof x === 'string' && x);
-        setMarkColorsOn(logs.marks[at], list);
-        saveLogs();
-        const names = markColorsOf(logs.marks[at]).map(c => {
-          const k = Object.keys(MARK_COLORS).find(k => MARK_COLORS[k] === c);
-          return k ? MARK_COLOR_NAMES[k] : '自定义色';
-        });
-        try { mgpToast(names.length > 1 ? ('标记点颜色：' + names.join('、')) : (names.length === 1 ? ('标记点已设为 ' + names[0] + '色') : '已清除标记颜色')); } catch (e) { }
-        return true;
-      }
-      if (typeof color !== 'string') return false;
-      setMarkColorsOn(logs.marks[at], [color]);
-      saveLogs();
-      const k1 = Object.keys(MARK_COLORS).find(k => MARK_COLORS[k] === color);
-      try { mgpToast('标记点已设为 ' + (k1 ? MARK_COLOR_NAMES[k1] + '色' : '自定义色')); } catch (e) { }
-      return true;
-    },
+    setMarkColor(i, color, fp) { return apiSetMarkColor(i, color, fp); },
+    // 面板显式一次写多个颜色（旧页面没有这个方法时面板会走兼容兜底）
+    setMarkColors(i, colors, fp) { return apiSetMarkColor(i, Array.isArray(colors) ? colors : (colors ? [colors] : []), fp); },
     // 打点备注：type 为 'mk'（标记点）或 'io'（入点到出点）；note 为空则删除备注。
     // fp（可选）= 记录指纹，优先用它定位（面板与页面顺序不一致时也不会写错记录）
     setNote(type, idx, note, fp) {

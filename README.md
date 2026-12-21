@@ -1,4 +1,4 @@
-# 芒着拉片 | MG Player+ beta
+# 芒着拉片 | MG Player+
 
 为芒果TV设计的视频辅助插件：快捷键打点、变速预览、截图录制，日志面板一键导出片段表。
 
@@ -588,5 +588,5 @@ MediaRecorder                    →  H.264 + AAC（请求码率 4K 80 / 1080p 4
 
 ---
 
-芒着拉片 | MG Player+ beta v5.1.1  
+芒着拉片 | MG Player+ v5.1.1  
 YUMMi

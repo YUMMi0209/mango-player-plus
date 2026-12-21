@@ -232,28 +232,55 @@ const MPP = (() => {
       return arr.findIndex(r => r && r.tc === fp.tc && Math.abs((r.time || 0) - (fp.time || 0)) < 0.002);
     }
     let ok = false;
-    if (window.__mgpAPI && typeof window.__mgpAPI.setMarkColor === 'function') {
-      try { ok = window.__mgpAPI.setMarkColor(idx, color, fp) === true; } catch (e) { }
-    }
-    if (!ok) {
+    const list = (color === null || color === undefined) ? []
+      : (Array.isArray(color) ? color.filter(x => typeof x === 'string' && x) : [color]);
+    const api = window.__mgpAPI;
+    let apiTried = false;
+    if (api) {
       try {
-        const raw = localStorage.getItem('mpp_logs');
-        let map = JSON.parse(raw || '{}') || {};
-        const key = vkey();
-        if (map && Array.isArray(map.inOut) && Array.isArray(map.marks)) map = { [key]: map };
-        const e = map[key] || { inOut: [], marks: [] };
-        const at = fp ? fpIdx(e.marks) : idx;
-        if (e.marks && e.marks[at]) {
-          const rec = e.marks[at];
-          const list = (color === null || color === undefined) ? [] : (Array.isArray(color) ? color : [color]);
-          if (!list.length) { delete rec.color; delete rec.colors; }
-          else { rec.color = list[0]; rec.colors = list; }
-          map[key] = e;
-          localStorage.setItem('mpp_logs', JSON.stringify(map));
-          ok = true;
+        // 新版页面：多色走 setMarkColors；单色 / 清空走 setMarkColor（与旧版兼容）
+        if (Array.isArray(color) && typeof api.setMarkColors === 'function') {
+          apiTried = true;
+          ok = api.setMarkColors(idx, list, fp) === true;
+        } else if (!Array.isArray(color) && typeof api.setMarkColor === 'function') {
+          apiTried = true;
+          ok = api.setMarkColor(idx, color === undefined ? null : color, fp) === true;
         }
       } catch (e) { }
     }
+    // 页面端有对应 API 但明确拒绝（记录已不存在等）：绝不绕过页面内存写 localStorage，
+    // 否则页面之后一 saveLogs 就会把「已保存」的颜色覆盖回去
+    if (apiTried) return ok;
+    // 兼容旧页面脚本（没有 setMarkColors）或控制栏未注入：写 localStorage 的同时同步页面内存
+    // window.__mgp_logs，并推进 savedAt，页面后续保存不会用旧内存把颜色盖掉
+    try {
+      const raw = localStorage.getItem('mpp_logs');
+      let map = JSON.parse(raw || '{}') || {};
+      const key = vkey();
+      if (map && Array.isArray(map.inOut) && Array.isArray(map.marks)) map = { [key]: map };
+      const e = map[key] || { inOut: [], marks: [] };
+      const apply = rec => {
+        if (!rec) return false;
+        if (!list.length) { delete rec.color; delete rec.colors; }
+        else { rec.color = list[0]; rec.colors = list; }
+        return true;
+      };
+      const at = fp ? fpIdx(e.marks) : idx;
+      let hit = false;
+      if (e.marks && e.marks[at]) {
+        apply(e.marks[at]);
+        e.savedAt = Date.now();
+        map[key] = e;
+        localStorage.setItem('mpp_logs', JSON.stringify(map));
+        hit = true;
+      }
+      const mem = window.__mgp_logs;
+      if (mem && Array.isArray(mem.marks)) {
+        const mi = fp ? fpIdx(mem.marks) : idx;
+        if (mem.marks[mi] && apply(mem.marks[mi])) hit = true;
+      }
+      ok = hit;
+    } catch (e) { }
     return ok;
   }
   // v2.0 打点备注：type 为 'mk' / 'io'
@@ -390,6 +417,8 @@ const MPP = (() => {
 
   // ─── 状态 ───────────────────────────────────
   let logs = { inOut: [], marks: [] };
+  // 颜色保存按顺序排队：连续快速点多个颜色时，最后一次一定生效，不会被先发的请求盖回去
+  let colorSaveChain = Promise.resolve();
   let baseURL = '';
   let curOrigin = '';
   let curHost = '';
@@ -795,7 +824,7 @@ const MPP = (() => {
     els.histSortDir = $('#hist-sort-dir');
     els.histSelInfo = $('#hist-sel');
     els.togRecHigh = $('#tog-rec-high');
-    if (isWindowMode()) document.title = '芒着拉片 | MG Player+ beta';
+    if (isWindowMode()) document.title = '芒着拉片 | MG Player+';
     bindList(els.mkList);
     if (els.ioList !== els.mkList) bindList(els.ioList);
     els.btnAll.addEventListener('click', toggleAll);
@@ -1855,17 +1884,28 @@ const MPP = (() => {
         const palOrder = MARK_COLORS.map(([, v]) => v);
         const ordered = palOrder.filter(v => set.indexOf(v) >= 0).concat(set.filter(v => palOrder.indexOf(v) < 0));
         const next = ordered.length ? ordered : null;
-        execInPage(fnSetMarkColor, [idx, next, fpOf('mk', m)]).then(ok => {
-          if (!ok) { panelToast('颜色设置失败，请刷新面板后重试'); return; }
-          if (next === null) { delete m.color; delete m.colors; }
-          else { m.color = next[0]; m.colors = next; }
-          render();
-          const name = dot.dataset.n || '';
-          const msg = on
-            ? (next === null ? '已取消标记颜色' : '已取消' + name + '色（剩' + next.length + '色）')
-            : ('已加上' + name + '色（共' + next.length + '色）');
+        // 先乐观更新并立即重绘：连续快速点多个颜色时，下一次点击基于最新状态计算，不会丢色
+        if (next === null) { delete m.color; delete m.colors; }
+        else { m.color = next[0]; m.colors = next; }
+        render();
+        const name = dot.dataset.n || '';
+        const msg = on
+          ? (next === null ? '已取消标记颜色' : '已取消' + name + '色（剩' + next.length + '色）')
+          : ('已加上' + name + '色（共' + next.length + '色）');
+        const fp = fpOf('mk', m);
+        const send = () => execInPage(fnSetMarkColor, [idx, next, fp]);
+        colorSaveChain = colorSaveChain.then(send, send).then(ok => {
+          if (!ok) {
+            panelToast('颜色设置失败，请刷新面板后重试');
+            try { load(true); } catch (e) { }
+            return;
+          }
           execInPage(fnToast, [msg]).catch(() => { });
-        }).catch(() => { });
+          try { load(false); } catch (e) { }
+        }).catch(() => {
+          panelToast('颜色设置失败，请刷新面板后重试');
+          try { load(true); } catch (e) { }
+        });
         return;
       }
       // 备注行：点击进入编辑；输入框区域不触发行的其他行为
