@@ -393,6 +393,9 @@ const MPP = (() => {
   let curHost = '';
   let sel = { io: new Set(), mk: new Set() };
   let lastSig = '';
+  let lastBaseURL = null;     // 上一次成功读到记录的页面 URL（用于检测换集 / 换页）
+  let loadSeq = 0;            // 载入请求序号：慢的旧请求不能覆盖新页面
+  let loadRetryTimer = 0;
   let show = 'mk';
   let els = {};
   let histItems = [];
@@ -750,6 +753,18 @@ const MPP = (() => {
         if (els.historyMenu && !els.historyMenu.hidden) loadHistory();
       });
     } catch (e) { }
+    // 页面变化（标签页导航 / 切换）时尽快刷新记录，不等下一次 1s 轮询
+    try {
+      let pageKickTimer = 0;
+      const kick = force => {
+        clearTimeout(pageKickTimer);
+        pageKickTimer = setTimeout(() => { try { load(!!force); } catch (e) { } }, 150);
+      };
+      chrome.tabs.onUpdated.addListener((id, info) => {
+        if (info && (info.status === 'complete' || info.status === 'loading' || info.url)) kick(false);
+      });
+      chrome.tabs.onActivated.addListener(() => kick(true));
+    } catch (e) { }
     els.histSortDir = $('#hist-sort-dir');
     els.histSelInfo = $('#hist-sel');
     els.togRecHigh = $('#tog-rec-high');
@@ -951,9 +966,17 @@ const MPP = (() => {
 
   // ─── 数据加载 ───────────────────────────────
   async function load(force) {
+    const mySeq = ++loadSeq;
     let res;
     try { res = await execInPage(fnGetLogs); } catch (e) { res = null; }
+    // 页面切换 / 导航瞬间可能取不到（脚本暂时不可用）：保留当前列表、稍后重试，不清空
+    if (!res) {
+      clearTimeout(loadRetryTimer);
+      loadRetryTimer = setTimeout(() => { try { load(false); } catch (e) { } }, 250);
+      return false;
+    }
     const settings = await getSettings();
+    if (mySeq !== loadSeq) return true;   // 已有更新的请求：丢弃旧结果（避免旧页面覆盖新页面）
     if (res && res.baseURL) {
       try {
         const u = new URL(res.baseURL);
@@ -1004,17 +1027,22 @@ const MPP = (() => {
         els.pageTitle.hidden = true;
       }
     }
+    // 页面变化（换集 / 换页）：即使记录内容相同也要重新载入（标题、边界态、勾选都跟着换）
+    const baseNow = res.baseURL || '';
+    const pageChanged = !!baseNow && lastBaseURL !== null && baseNow !== lastBaseURL;
+    if (baseNow) lastBaseURL = baseNow;
     if (!valid) return false;
     const sig = JSON.stringify(res.logs);
-    if (!force && sig === lastSig) return true;
+    if (!force && !pageChanged && sig === lastSig) return true;
     // 备注 / 标题 / 时间码编辑中：跳过本轮刷新，避免重建列表销毁输入框打断编辑（保存后下一轮自动同步）
     if (!force && document.querySelector('.note-edit:not([hidden])')) return true;
     if (!force && document.querySelector('.pg-title-edit')) return true;
     if (!force && document.querySelector('.tc-edit')) return true;
+    if (pageChanged) { sel.io.clear(); sel.mk.clear(); }
     lastSig = sig;
     // 圆点小玩法：记录数变化时脉冲一下（首次加载不算）
     const recCount = (res.logs && res.logs.marks ? res.logs.marks.length : 0) + (res.logs && res.logs.inOut ? res.logs.inOut.length : 0);
-    const firstLoad = lastRecCount === null;
+    const firstLoad = lastRecCount === null || pageChanged;
     if (!firstLoad && recCount !== lastRecCount) brandBump();
     lastRecCount = recCount;
     // 数据变化时按记录指纹保留仍存在的选中项，避免轮询刷新打断勾选
@@ -3177,8 +3205,49 @@ const MPP = (() => {
 
   // ─── 备注自动匹配（双向，应用前弹窗确认）───
   //   片段 ← 区间内标记的备注；标记 ← 覆盖它的片段备注；合并用 & 符号
+  // 备注分段：只按带空格的 ' & ' / ' / ' 拆（紧凑合并后的「解字空A&B」算一个整体，二次匹配时不会拆坏）
   function splitNoteParts(str) {
-    return String(str || '').split('&').map(x => x.trim()).filter(Boolean);
+    return String(str || '').split(/\s+&\s+|\s+\/\s+/).map(x => x.trim()).filter(Boolean);
+  }
+  function commonPrefix(a, b) {
+    let i = 0;
+    while (i < a.length && i < b.length && a[i] === b[i]) i++;
+    return a.slice(0, i);
+  }
+  function commonSuffix(a, b) {
+    let i = 0;
+    while (i < a.length && i < b.length && a[a.length - 1 - i] === b[b.length - 1 - i]) i++;
+    return a.slice(a.length - i);
+  }
+  // 合并重复内容：「解字空A」「解字空B」→「解字空A&B」；公共后缀同理（A解字空 / B解字空 → A&B解字空）
+  function compactNoteParts(parts) {
+    const list = parts.slice();
+    let guard = 0;
+    while (list.length > 1 && guard++ < 60) {
+      let merged = false;
+      for (let i = 0; i < list.length && !merged; i++) {
+        for (let j = i + 1; j < list.length && !merged; j++) {
+          const a = list[i], b = list[j];
+          if (!a || !b) continue;
+          const pre = commonPrefix(a, b);
+          const suf = commonSuffix(a, b);
+          const canPre = pre.length > 0 && pre.length < a.length && pre.length < b.length;
+          const canSuf = suf.length > 0 && suf.length < a.length && suf.length < b.length;
+          if (!canPre && !canSuf) continue;
+          let comb;
+          if (canPre && (!canSuf || pre.length >= suf.length)) {
+            comb = pre + a.slice(pre.length) + '&' + b.slice(pre.length);
+          } else {
+            comb = a.slice(0, a.length - suf.length) + '&' + b.slice(0, b.length - suf.length) + suf;
+          }
+          list.splice(j, 1);
+          list.splice(i, 1, comb);
+          merged = true;
+        }
+      }
+      if (!merged) break;
+    }
+    return list;
   }
   function mergeNotes(base, extras) {
     const before = String(base || '').trim();
@@ -3191,7 +3260,7 @@ const MPP = (() => {
       parts.push(v);
     });
     if (!parts.length) return before;
-    return parts.join(' & ');
+    return compactNoteParts(parts).join(' & ');
   }
   // 按「勾选的记录」生成匹配建议：选中标记 → 从包含它的片段里找备注；选中片段 → 从区间内的标记里找备注
   function proposeMatch() {
@@ -3654,5 +3723,5 @@ const MPP = (() => {
   }
 
   // _test：仅供开发自检脚本调用（Material/qc-dev/test-panel-ui.js），扩展运行时不使用
-  return { init, load, setTab, _test: { qcDialog, openQcImport, buildQcCands, chooseTcForm, analyzeTcInput, firstSixDigit, exportHistory } };
+  return { init, load, setTab, _test: { qcDialog, openQcImport, buildQcCands, chooseTcForm, analyzeTcInput, firstSixDigit, exportHistory, mergeNotes } };
 })();

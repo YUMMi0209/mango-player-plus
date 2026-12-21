@@ -1057,7 +1057,15 @@
   // **实际渲染帧**（rVFC 的 mediaTime）与目标帧的差，偏早就按实测误差补偿后再 seek 一次
   // （最多两轮）。第一个目标取帧起点 + 极小 epsilon，补偿轮取「目标帧 + 误差 + 半帧」，
   // 这样即使播放器固定往前吸附若干帧，也能落到目标帧上。
+  // 用户操作优先：每次跳转分配新 token；点击 / 按键 / 滚轮都会作废进行中的跳转校正
+  let jumpToken = 0;
+  const bumpJumpToken = () => { jumpToken++; };
+  document.addEventListener('pointerdown', bumpJumpToken, true);
+  document.addEventListener('keydown', bumpJumpToken, true);
+  document.addEventListener('wheel', bumpJumpToken, { capture: true, passive: true });
   function jumpAligned(t, opts) {
+    const myJump = ++jumpToken;
+    const stale = () => myJump !== jumpToken;
     // 跳转前记下当前位置：z / Ctrl+Z 可以跳回去（批量任务与撤销自身不记）
     if (!(opts && opts.noUndo)) { try { pushPosUndo('跳转'); } catch (e) { } }
     // opts.video：页面首次加载时控制栏的 video 可能还没挂上，允许调用方直接传元素
@@ -1076,30 +1084,10 @@
     const done = opts && opts.onDone;
     const cancelled = opts && opts.cancelled;
     const isCancelled = () => { try { return !!(cancelled && cancelled()); } catch (e) { return false; } };
-    let tries = 0, ended = false;
-    const finish = () => { ended = true; if (done) { try { done(); } catch (e) { } } };
-    // 站点播放器常常在我们核对完之后**再异步校正一次 seek**（平滑跳转），于是「核对时是目标帧、
-    // 收尾后画面被挪早一帧」。这里在真正收尾前多等一拍复核，不对就用「帧中点」补一次
-    // （帧中点最稳：即使播放器吃掉一点 epsilon，也仍落在目标帧内），再复核一次才收尾。
-    const lateCheck = (left, then) => {
-      if (ended) return;
-      setTimeout(() => {
-        if (ended) return;
-        measurePtsOffsetAtSeek();
-        const tf = Math.floor(frameStart * F + 1e-6);
-        const mt2 = (lastFrameMediaTime == null) ? null : (lastFrameMediaTime - ptsOffset);
-        const lf = (mt2 == null) ? null : Math.floor(mt2 * F + 1e-6);
-        if (lf == null || lf === tf || left <= 0) { then(); return; }
-        try {
-          if (pauseAfter) { v.pause(); resetSpeed(); }
-          v.currentTime = frameStart + 0.45 / F;
-        } catch (e) { then(); return; }
-        lateCheck(left - 1, then);
-      }, 240);
-    };
+    let tries = 0, ended = false, finished = false;
+    const finish = () => { if (finished) return; finished = true; ended = true; if (done) { try { done(); } catch (e) { } } };
     let seekTarget = null;   // 本次 seek 实际写入的目标（与落点相减 = 播放器吸附量）
     const seek = extra => {
-      if (ended || isCancelled()) { ended = true; return; }
       tries++;
       let target = frameStart + (extra || 0);
       // 首跳取「帧中点」：比帧起点 + 1e-4 更抗播放器的小幅吸附（差 1~10ms 也仍在目标帧内）
@@ -1114,7 +1102,6 @@
         settled = true;
         try { v.removeEventListener('seeked', onSeeked); } catch (e) { }
         clearTimeout(fallback);
-        if (isCancelled()) { ended = true; return; }
         // 先就地实测首帧 PTS 偏移：偏移没测出来（或过期）时直接用 mediaTime 当视频时间，
         // 会把「源片首帧偏移」误当成「播放器吸附」，反解出偏了好几帧的目标（表现为跳转提前好几帧）
         measurePtsOffsetAtSeek();
@@ -1129,7 +1116,7 @@
         const targetFrame = Math.floor(frameStart * F + 1e-6);
         const landedFrame = (mt == null) ? null : Math.floor(mt * F + 1e-6);
         const onTarget = (landedFrame == null) || (landedFrame === targetFrame);
-        if (!onTarget && tries < 4) {
+        if (!onTarget && tries < 2 && !stale()) {
           // 用「实测吸附量」反解下一次目标：播放器把 seek 固定平移 snap 秒时，
           // 只要把目标挪到「目标帧 + 0.2 帧 − snap」，落点就必然回到目标帧内。
           // 这样早吸附 / 晚吸附都能收敛（早先只处理「落早」，落晚的会被误当正确落点）
@@ -1142,13 +1129,12 @@
           frameBasisExact = true;
           setPtsOffsetFrom(lastFrameMediaTime, frameStart);
         }
-        // 收尾前再等一拍复核（防止播放器随后异步校正把画面挪早一帧）
-        lateCheck(1, finish);
+        finish();
       };
       const onSeeked = () => {
         // seeked 之后还要等新的一帧真正渲染出来，rVFC 是最可靠的信号
         if (typeof v.requestVideoFrameCallback === 'function') {
-          try { v.requestVideoFrameCallback(() => setTimeout(verify, 60)); } catch (e) { setTimeout(verify, 200); }
+          try { v.requestVideoFrameCallback(() => setTimeout(verify, 40)); } catch (e) { setTimeout(verify, 160); }
         } else setTimeout(verify, 200);
       };
       try {
@@ -1159,7 +1145,7 @@
         finish();
         return;
       }
-      fallback = setTimeout(verify, (opts && opts.verifyMs) || 900);
+      fallback = setTimeout(verify, (opts && opts.verifyMs) || 650);
     };
     seek(0);
     return true;
@@ -5056,6 +5042,40 @@
     }
     return { ok: false, err: lastErr, bestFrames: best * F };
   }
+  // 批量录制专用：入点不需要逐帧对齐（出点按 recStopTarget 精确停止）。
+  // 大跨度跳转时只 seek 一次并等新帧渲染就开录，避免多轮校正把第一段开始时间拖得很晚。
+  function batchSeekRecord(t) {
+    return new Promise(resolve => {
+      const v = video;
+      if (!v || t == null || !isFinite(t) || t < 0) { resolve({ ok: false, cancelled: !!batchCancel, bestFrames: 0 }); return; }
+      if (batchCancel) { resolve({ ok: false, cancelled: true, bestFrames: 0 }); return; }
+      const F = FPS > 0 ? FPS : 25;
+      let done = false, timer = null;
+      const finish = ok => {
+        if (done) return; done = true;
+        clearTimeout(timer);
+        try { v.removeEventListener('seeked', onSeeked); } catch (e) { }
+        resolve({ ok: ok, cancelled: batchCancel, bestFrames: 0 });
+      };
+      const onSeeked = () => {
+        if (batchCancel) { finish(false); return; }
+        if (typeof v.requestVideoFrameCallback === 'function') {
+          let got = false;
+          try { v.requestVideoFrameCallback(() => { if (!got) { got = true; finish(true); } }); } catch (e) { }
+          setTimeout(() => { if (!got) { got = true; finish(true); } }, 180);
+        } else setTimeout(() => finish(true), 60);
+      };
+      try { v.pause(); } catch (e) { }
+      const lo = getSeekableStart();
+      const dur = (isFinite(v.duration) && v.duration > 0) ? v.duration : Infinity;
+      const target = Math.max(lo, Math.min(dur - 1 / F / 2, Math.floor(t * F + 1e-6) / F + 0.45 / F));
+      try {
+        v.addEventListener('seeked', onSeeked);
+        v.currentTime = target;
+      } catch (e) { finish(false); return; }
+      timer = setTimeout(() => finish(false), 1500);   // 兜底：播放器没派发 seeked
+    });
+  }
   // 等画面真正就绪：大跨度跳转后解码器 / 网络还在补数据，这时立刻开录会录出开头卡顿
   // （画面冻结、掉帧）。条件：不在 seek、readyState ≥ HAVE_CURRENT_DATA、且当前位置已在缓冲区内
   function waitPlayable(maxMs) {
@@ -5076,7 +5096,7 @@
       const tick = () => {
         if (okNow()) { resolve(true); return; }
         if (batchCancel || Date.now() - t0 >= maxMs) { resolve(false); return; }
-        setTimeout(tick, 100);
+        setTimeout(tick, 60);
       };
       tick();
     });
@@ -5197,6 +5217,10 @@
     const savedIn = state.inPoint, savedOut = state.outPoint, savedMark = state.markTime;
     let done = 0, failed = 0, cancelled = false;
     const kind = mode === 'shot' ? '截图' : '录制';
+    // 批量录制：预热编码器探测（第一次开录不用再等探测完成），并让浏览器提前缓冲第一段
+    if (mode !== 'shot' && video && video.videoWidth) {
+      try { probeH264(video.videoWidth, video.videoHeight, FPS > 0 ? FPS : 25); } catch (e) { }
+    }
     try {
       for (let i = 0; i < items.length; i++) {
         if (batchCancel) break;
@@ -5224,7 +5248,7 @@
             mgpToast('批量录制 ' + label + ' · Esc 取消', true);
             // 录制只要求入点大致对上（容差 8 帧、多试两次）：录制的出点由 recStopTarget 精确停止，
             // 入点差一两帧不该把整段丢掉 —— 之前这里会「自动跳过片段」，是用户报的问题
-            const landed = await seekExact(s, { attempts: 4, toleranceFrames: 8 });
+            const landed = await batchSeekRecord(s);
             if (batchCancel) break;
             // 偏差小（一两帧 / 播放器吸附）→ 照录；偏差大到画面已经不是这一段（>3.6s）
             // → 才记失败，避免产出内容对不上的废文件
@@ -5234,7 +5258,7 @@
               await delay(150);
               continue;
             }
-            if (!landed.ok) {
+            if (!landed.ok && (landed.bestFrames || 0) > 0) {
               try { mgpToast('本条入点偏差约 ' + Math.round(landed.bestFrames || 0) + ' 帧，继续录制', true); } catch (e) { }
             }
             const okRec = await recordSegment(s, e2, it.note, it.tc);
