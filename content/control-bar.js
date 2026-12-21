@@ -18,6 +18,32 @@
   const REC_SAT_FIX = 'saturate(113.9%)';
   const BTN = '36px';
   const MARK_COLORS = { red: '#e74c3c', orange: '#ff7a1a', blue: '#3498db', green: '#2ecc71', gray: '#9aa0a6' };
+  const MARK_COLOR_NAMES = { red: '红', orange: '橙', blue: '蓝', green: '绿', gray: '灰' };
+  // 标记点颜色支持多个：colors 存全部，color 保留第一个（兼容旧版本 / 旧记录）
+  function markColorsOf(m) {
+    if (!m) return [];
+    const raw = Array.isArray(m.colors) && m.colors.length ? m.colors : (m.color ? [m.color] : []);
+    const out = [];
+    raw.forEach(c => {
+      if (typeof c !== 'string' || !c) return;
+      // 导入的表格可能给中文颜色名（红 / 红、蓝），统一转成 hex
+      String(c).split(/[、,&/，;；\s]+/).forEach(x => {
+        const t = String(x || '').trim();
+        if (!t) return;
+        const hex = /^#[0-9a-fA-F]{3,8}$/.test(t) ? t.toLowerCase()
+          : (Object.keys(MARK_COLORS).find(k => MARK_COLOR_NAMES[k] === t.replace(/色$/, '')) ? MARK_COLORS[Object.keys(MARK_COLORS).find(k => MARK_COLOR_NAMES[k] === t.replace(/色$/, ''))] : '');
+        if (hex && out.indexOf(hex) < 0) out.push(hex);
+      });
+    });
+    return out;
+  }
+  function setMarkColorsOn(rec, list) {
+    if (!rec) return;
+    const arr = [];
+    (Array.isArray(list) ? list : (list ? [list] : [])).forEach(c => { if (typeof c === 'string' && c && arr.indexOf(c) < 0) arr.push(c); });
+    if (!arr.length) { delete rec.color; delete rec.colors; }
+    else { rec.color = arr[0]; rec.colors = arr; }
+  }
   // 网页标题：直接读取 <title> 字段完整文本
   function pageTitle() {
     return (document.title || '').trim();
@@ -141,7 +167,7 @@
     try {
       return JSON.stringify({
         i: (logs.inOut || []).map(u => [u.inTC, u.outTC, u.note || '', u.title || '']),
-        m: (logs.marks || []).map(m => [m.tc, m.color || '', m.note || '', m.title || ''])
+        m: (logs.marks || []).map(m => [m.tc, markColorsOf(m), m.note || '', m.title || ''])
       });
     } catch (e) { return ''; }
   }
@@ -1820,11 +1846,12 @@
     if (loopRaf) { cancelAnimationFrame(loopRaf); loopRaf = null; }
     if (loopTimer) { clearInterval(loopTimer); loopTimer = null; }
   }
-  function markColorFor(t) {
-    if (t == null) return null;
+  function markColorsFor(t) {
+    if (t == null) return [];
     const m = logs.marks.find(x => x.time != null && Math.abs(x.time - t) < 0.01);
-    return (m && m.color) || null;
+    return m ? markColorsOf(m) : [];
   }
+  function markColorFor(t) { const c = markColorsFor(t); return c[0] || null; }
   function badgeTextColor(bg) {
     const dark = ['#9aa0a6', '#f39c12', '#f1c40f', '#f2c94c'];
     return dark.indexOf(bg) !== -1 ? '#1b1b1f' : '#ffffff';
@@ -1869,9 +1896,14 @@
     badge.textContent = bl; badge.className = bc;
     syncFsProgress();
     if (state.tcMode === 'mk') {
-      const c = markColorFor(state.markTime);
-      if (c) { badge.style.background = c; badge.style.color = badgeTextColor(c); }
-      else { badge.style.background = ''; badge.style.color = ''; }
+      const cs = markColorsFor(state.markTime);
+      if (cs.length > 1) {
+        // 多色：MARK 标签用渐变显示全部颜色
+        badge.style.background = 'linear-gradient(90deg,' + cs.join(',') + ')';
+        badge.style.color = badgeTextColor(cs[0]);
+      } else if (cs.length === 1) {
+        badge.style.background = cs[0]; badge.style.color = badgeTextColor(cs[0]);
+      } else { badge.style.background = ''; badge.style.color = ''; }
     } else {
       badge.style.background = ''; badge.style.color = '';
     }
@@ -5357,11 +5389,9 @@
         if (!hasTc && t == null) return;
         const tc = hasTc ? m.tc : fmtTC(t);
         if (logs.marks.some(x => x.tc === tc)) return;
-        insertSorted(logs.marks, {
-          time: t != null ? t : 0,
-          tc: tc, color: m.color || null, note: m.note || null,
-          url: location.href, title: titleForLog()
-        }, x => x.time != null ? x.time : 0);
+        const recNew = { time: t != null ? t : 0, tc: tc, note: m.note || null, url: location.href, title: titleForLog() };
+        setMarkColorsOn(recNew, Array.isArray(m.colors) ? m.colors : (m.color ? [m.color] : []));
+        insertSorted(logs.marks, recNew, x => x.time != null ? x.time : 0);
         added++;
       });
       (Array.isArray(inOut) ? inOut : []).forEach(u => {
@@ -5380,21 +5410,33 @@
       return added;
     },
     // fp（可选）= 记录指纹：优先用它定位，找不到就返回 false（不按序号乱写）
+    // 颜色支持多个：color = 单个 hex / hex 数组 / null（清空）
     setMarkColor(i, color, fp) {
       const at = resolveRecord(logs.marks, 'mk', i, fp);
       if (at >= 0) pushUndo('修改颜色');
       if (at < 0) { try { mgpToast('这条记录已不存在，请刷新面板', true); } catch (e) { } return false; }
       if (color === null || color === undefined) {
-        delete logs.marks[at].color;
+        setMarkColorsOn(logs.marks[at], []);
         saveLogs();
         try { mgpToast('已清除标记颜色'); } catch (e) { }
         return true;
       }
+      if (Array.isArray(color)) {
+        const list = color.filter(x => typeof x === 'string' && x);
+        setMarkColorsOn(logs.marks[at], list);
+        saveLogs();
+        const names = markColorsOf(logs.marks[at]).map(c => {
+          const k = Object.keys(MARK_COLORS).find(k => MARK_COLORS[k] === c);
+          return k ? MARK_COLOR_NAMES[k] : '自定义色';
+        });
+        try { mgpToast(names.length > 1 ? ('标记点颜色：' + names.join('、')) : (names.length === 1 ? ('标记点已设为 ' + names[0] + '色') : '已清除标记颜色')); } catch (e) { }
+        return true;
+      }
       if (typeof color !== 'string') return false;
-      logs.marks[at].color = color;
+      setMarkColorsOn(logs.marks[at], [color]);
       saveLogs();
-      const name = Object.keys(MARK_COLORS).find(k => MARK_COLORS[k] === color);
-      try { mgpToast('标记点已设为 ' + (name || '自定义色')); } catch (e) { }
+      const k1 = Object.keys(MARK_COLORS).find(k => MARK_COLORS[k] === color);
+      try { mgpToast('标记点已设为 ' + (k1 ? MARK_COLOR_NAMES[k1] + '色' : '自定义色')); } catch (e) { }
       return true;
     },
     // 打点备注：type 为 'mk'（标记点）或 'io'（入点到出点）；note 为空则删除备注。

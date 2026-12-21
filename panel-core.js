@@ -244,8 +244,10 @@ const MPP = (() => {
         const e = map[key] || { inOut: [], marks: [] };
         const at = fp ? fpIdx(e.marks) : idx;
         if (e.marks && e.marks[at]) {
-          if (color === null || color === undefined) delete e.marks[at].color;
-          else e.marks[at].color = color;
+          const rec = e.marks[at];
+          const list = (color === null || color === undefined) ? [] : (Array.isArray(color) ? color : [color]);
+          if (!list.length) { delete rec.color; delete rec.colors; }
+          else { rec.color = list[0]; rec.colors = list; }
           map[key] = e;
           localStorage.setItem('mpp_logs', JSON.stringify(map));
           ok = true;
@@ -405,7 +407,32 @@ const MPP = (() => {
     ['红', '#e74c3c'], ['橙', '#ff7a1a'], ['蓝', '#3498db'], ['绿', '#2ecc71'], ['灰', '#9aa0a6']
   ];
   // 颜色查找表：没有设置项 —— 由页面端按 Q 在 REC.709 / SLog3 / CLog3 之间循环
-  function markColor(m) { return (m && m.color) || null; }
+  // 颜色名 / hex 统一成 hex（导入的表格可能是「红」「红、蓝」）
+  function normColorHex(v) {
+    if (!v) return '';
+    const s = String(v).trim();
+    if (/^#[0-9a-fA-F]{3,8}$/.test(s)) return s.toLowerCase();
+    const name = s.replace(/色$/, '');
+    const hit = MARK_COLORS.find(([n]) => n === name);
+    return hit ? hit[1] : '';
+  }
+  // 标记点颜色（支持多个）：读取 colors 数组 / 旧 color 单个 / 导入的多色文本
+  function markColors(m) {
+    if (!m) return [];
+    const raw = [];
+    if (Array.isArray(m.colors)) m.colors.forEach(c => raw.push(c));
+    if (m.color) String(m.color).split(/[、,&/，;；\s]+/).forEach(c => raw.push(c));
+    const out = [];
+    raw.forEach(c => {
+      const hex = normColorHex(c);
+      if (hex && out.indexOf(hex) < 0) out.push(hex);
+    });
+    return out;
+  }
+  function markColor(m) { const c = markColors(m); return c[0] || null; }
+  function markColorNames(m) {
+    return markColors(m).map(colorName).filter(Boolean).join('、');
+  }
   function colorName(hex) {
     const c = MARK_COLORS.find(([, v]) => v === hex);
     return c ? c[0] : '';
@@ -768,7 +795,7 @@ const MPP = (() => {
     els.histSortDir = $('#hist-sort-dir');
     els.histSelInfo = $('#hist-sel');
     els.togRecHigh = $('#tog-rec-high');
-    if (isWindowMode()) document.title = '芒着拉片 | MG Player+';
+    if (isWindowMode()) document.title = '芒着拉片 | MG Player+ beta';
     bindList(els.mkList);
     if (els.ioList !== els.mkList) bindList(els.ioList);
     els.btnAll.addEventListener('click', toggleAll);
@@ -1098,7 +1125,7 @@ const MPP = (() => {
   // 颜色筛选只对标记点生效（片段没有颜色）
   function colorMatch(m) {
     if (!colorQuery.size) return true;
-    return colorQuery.has((m && m.color) || '');
+    return markColors(m).some(c => colorQuery.has(c));
   }
   function filteredIdx(kind) {
     const arr = kind === 'io' ? logs.inOut : logs.marks;
@@ -1237,7 +1264,7 @@ const MPP = (() => {
           '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.5-3.6"/><path d="M13.5 2.5v3.2h-3.2"/></svg>' +
         '</button>' +
         '<span class="mk-colors">' + MARK_COLORS.map(([name, v]) =>
-          '<span class="mc-dot' + (m.color === v ? ' on' : '') + '" data-c="' + v + '" data-n="' + name + '" style="--dc:' + v + '" title="设为' + name + '色"></span>'
+          '<span class="mc-dot' + (markColors(m).indexOf(v) >= 0 ? ' on' : '') + '" data-c="' + v + '" data-n="' + name + '" data-on="' + (markColors(m).indexOf(v) >= 0 ? '1' : '0') + '" style="--dc:' + v + '" title="' + (markColors(m).indexOf(v) >= 0 ? '取消' : '选择') + name + '色（可多选）" aria-pressed="' + (markColors(m).indexOf(v) >= 0 ? 'true' : 'false') + '"></span>'
         ).join('') + '</span>' +
         noteLineHTML(!!m.note);
       list.appendChild(row);
@@ -1819,13 +1846,25 @@ const MPP = (() => {
         if (!m) return;
         const color = dot.dataset.c;
         if (!color) return;
-        const next = (m.color === color) ? null : color;
+        const cur = markColors(m);
+        const on = cur.indexOf(color) >= 0;
+        const set = cur.slice();
+        if (on) set.splice(set.indexOf(color), 1);
+        else set.push(color);
+        // 按调色板顺序排序；自定义颜色排在后面
+        const palOrder = MARK_COLORS.map(([, v]) => v);
+        const ordered = palOrder.filter(v => set.indexOf(v) >= 0).concat(set.filter(v => palOrder.indexOf(v) < 0));
+        const next = ordered.length ? ordered : null;
         execInPage(fnSetMarkColor, [idx, next, fpOf('mk', m)]).then(ok => {
           if (!ok) { panelToast('颜色设置失败，请刷新面板后重试'); return; }
-          if (next === null) delete m.color; else m.color = next;
+          if (next === null) { delete m.color; delete m.colors; }
+          else { m.color = next[0]; m.colors = next; }
           render();
           const name = dot.dataset.n || '';
-          execInPage(fnToast, [next === null ? '已取消标记颜色' : '已设为' + name + '色']).catch(() => { });
+          const msg = on
+            ? (next === null ? '已取消标记颜色' : '已取消' + name + '色（剩' + next.length + '色）')
+            : ('已加上' + name + '色（共' + next.length + '色）');
+          execInPage(fnToast, [msg]).catch(() => { });
         }).catch(() => { });
         return;
       }
@@ -2015,7 +2054,7 @@ const MPP = (() => {
     if (!ok) return;
     // 先把要删的记录留一份：撤销时原样导回去（时间码 / 备注 / 颜色都在）
     const backup = {
-      marks: selObj.marks.map(i => logs.marks[i]).filter(Boolean).map(m => ({ tc: m.tc, time: m.time, color: m.color, note: m.note })),
+      marks: selObj.marks.map(i => logs.marks[i]).filter(Boolean).map(m => ({ tc: m.tc, time: m.time, color: m.color, colors: markColors(m), note: m.note })),
       inOut: selObj.inOut.map(i => logs.inOut[i]).filter(Boolean).map(u => ({
         inTC: u.inTC, outTC: u.outTC, inTime: u.inTime, outTime: u.outTime, dur: u.dur, note: u.note
       }))
@@ -2068,9 +2107,8 @@ const MPP = (() => {
     const mkRows = [['序号', '时间码', '颜色', '备注', '链接', '标题']];
     mkIdx.forEach((i, n) => {
       const m = logs.marks[i];
-      const hex = markColor(m);
-      // 颜色列：没有颜色、或颜色值不在调色板里（旧数据 / 外部表格导入）统一写「无」，不留空
-      mkRows.push([String(n + 1), m.tc, colorName(hex) || '无', m.note || '', linkFor(m.time, m.url), m.title || '']);
+      // 颜色列：多色用「、」连接；没有颜色、或颜色值不在调色板里（旧数据 / 外部表格导入）统一写「无」，不留空
+      mkRows.push([String(n + 1), m.tc, markColorNames(m) || '无', m.note || '', linkFor(m.time, m.url), m.title || '']);
     });
     downloadBlob(new Blob([XlsxWriter.build(mkRows, ioRows)], { type: XLSX_MIME }), fileName());
     panelToast('已导出记录');
@@ -2316,8 +2354,7 @@ const MPP = (() => {
         u.note || '', link(Number(u.inTime) || 0), title]);
     });
     marks.forEach((m, i) => {
-      const hex = markColor(m);
-      mkRows.push([String(i + 1), tcOf(m.tc, m.time), colorName(hex) || '无', m.note || '',
+      mkRows.push([String(i + 1), tcOf(m.tc, m.time), markColorNames(m) || '无', m.note || '',
         link(Number(m.time) || 0), title]);
     });
     return { mkRows, ioRows, count: marks.length + inOut.length };
@@ -2337,7 +2374,7 @@ const MPP = (() => {
     const normMk = m => {
       const t = (m && m.time != null && isFinite(m.time)) ? Number(m.time) : parseTcInput(m && m.tc, fps);
       const sec = t == null ? 0 : t;
-      return { time: sec, tc: fmtTcStd(sec, fps), color: (m && m.color) || null, note: (m && m.note) || null };
+      return { time: sec, tc: fmtTcStd(sec, fps), color: (m && m.color) || null, colors: markColors(m), note: (m && m.note) || null };
     };
     const normIo = u => {
       const a = (u && u.inTime != null && isFinite(u.inTime)) ? Number(u.inTime) : (parseTcInput(u && u.inTC, fps) || 0);
@@ -3132,7 +3169,14 @@ const MPP = (() => {
     // 导入的记录统一归一化：时间码写成标准 HH:MM:SS:FF，片段时长按入出点自动算间隔秒数
     const mkOf = r => {
       const t = timeFromUrl(r.url) != null ? timeFromUrl(r.url) : tcSec(r.tc, importFps);
-      return { time: t, tc: fmtTcStd(t, importFps), color: r.color, note: r.note };
+      const rec = { time: t, tc: fmtTcStd(t, importFps), note: r.note };
+      const cols = [];
+      String((r && r.color) || '').split(/[、,&/，;；\s]+/).forEach(x => {
+        const hex = normColorHex(x);
+        if (hex && cols.indexOf(hex) < 0) cols.push(hex);
+      });
+      if (cols.length) { rec.color = cols[0]; rec.colors = cols; }
+      return rec;
     };
     const ioOf = r => {
       const inT = timeFromUrl(r.url) != null ? timeFromUrl(r.url) : tcSec(r.inTC, importFps);
@@ -3723,5 +3767,5 @@ const MPP = (() => {
   }
 
   // _test：仅供开发自检脚本调用（Material/qc-dev/test-panel-ui.js），扩展运行时不使用
-  return { init, load, setTab, _test: { qcDialog, openQcImport, buildQcCands, chooseTcForm, analyzeTcInput, firstSixDigit, exportHistory, mergeNotes } };
+  return { init, load, setTab, _test: { qcDialog, openQcImport, buildQcCands, chooseTcForm, analyzeTcInput, firstSixDigit, exportHistory, mergeNotes, markColors, markColorNames } };
 })();
