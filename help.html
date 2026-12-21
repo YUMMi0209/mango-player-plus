@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>芒着拉片 | MG Player+ v5.1.1 使用教程</title>
+<title>芒着拉片 | MG Player+ beta v5.2.0 使用教程</title>
 <style>
 :root{
   --bg:#111214;--card:#1a1b1e;--line:#2c2d32;--row:#232428;--text:#f2f2f3;--muted:#a6a7ae;--faint:#6f7077;
@@ -111,7 +111,7 @@ footer{margin:56px 0 0;padding:20px 0 48px;border-top:1px solid var(--line);colo
 
 <main class="wrap" id="top">
 <div class="hero">
-  <span class="eyebrow">使用教程 · v5.1.1</span>
+  <span class="eyebrow">使用教程 · v5.2.0</span>
   <h1>边看边记，看完就能交表</h1>
   <p>芒着拉片是为审片、拉片设计的浏览器插件：在芒果TV（以及百度网盘、你授权的其他网站）上用键盘打点、变速、截图、录制，最后一键导出 Excel 片段表。下面按你手头的工作来讲，挑一个开始。</p>
   <p class="hint">点工具栏的插件图标打开日志面板；右上角「模式」可切换弹窗 / 侧边栏 / 独立窗口，长时间审片推荐侧边栏。其他网站需在设置里打开「应用于当前网页」。</p>
@@ -131,7 +131,7 @@ footer{margin:56px 0 0;padding:20px 0 48px;border-top:1px solid var(--line);colo
   <h2>审片打点，交一份片段表</h2>
   <p class="scene">你在审一集节目，需要把<b>有问题的镜头</b>和<b>可用的片段</b>记下来，最后交一份带时间码的 Excel。</p>
   <ol class="steps">
-    <li><b>用键盘控制播放</b><kbd>K</kbd> 播放 / 暂停，<kbd>J</kbd> <kbd>L</kbd> 逐级减速 / 加速（0.25X～16X），<kbd>空格</kbd> 回到常速；<kbd>,</kbd> <kbd>.</kbd> 逐帧，<kbd>↑</kbd> <kbd>↓</kbd> 或 <kbd>PageUp</kbd> <kbd>PageDown</kbd> 前后 1 秒。中文输入法下的全角 <kbd>，</kbd> <kbd>。</kbd> 也有效。</li>
+    <li><b>用键盘控制播放</b><kbd>K</kbd> 播放 / 暂停，<kbd>J</kbd> <kbd>L</kbd> 逐级减速 / 加速（0.25X～16X），<kbd>空格</kbd> 回到常速；<kbd>,</kbd> <kbd>.</kbd> 逐帧，<kbd>PageUp</kbd> <kbd>PageDown</kbd> 前后 1 秒（可在「设置 → 修改快捷键」换成 <kbd>↑</kbd> <kbd>↓</kbd> 等）。中文输入法下的全角 <kbd>，</kbd> <kbd>。</kbd> 也有效。</li>
     <li><b>边看边打点</b><kbd>I</kbd> 打入点、<kbd>O</kbd> 打出点，两者组成一条<b>片段</b>（自动算时长）；<kbd>M</kbd> 打一个<b>标记点</b>。<kbd>Shift</kbd>+<kbd>I</kbd> / <kbd>O</kbd> / <kbd>M</kbd> 跳回最近打下的点。画面顶部时间码会显示 <span class="mono">IN</span> / <span class="mono">OUT</span> / <span class="mono">MARK</span> 状态。</li>
     <li><b>打开面板整理</b>点工具栏图标。列表里时间码按类型着色：<span class="tc in">入点</span>、<span class="tc out">出点</span>、<span class="tc mk">标记点</span>。
       <ul>
@@ -157,6 +157,7 @@ footer{margin:56px 0 0;padding:20px 0 48px;border-top:1px solid var(--line);colo
     <li>链接带定位，点开浏览器会直接跳到那一刻；表格也能再拖回插件导入。</li>
     <li>所有单元格都是文本格式，<span class="mono">011218</span> 这类数字串不会丢前导零。</li>
     <li>文件名：<span class="mono">标题_日志记录_导出时间.xlsx</span>，标题优先用你在面板顶部改过的名字（点标题即可改）。</li>
+    <li><b>自动标题</b>：芒果TV 自动用「系列名 + 分集名 + 期数」（如 <span class="mono">示例节目2026 超前企划 第1期</span>）；百度网盘用视频文件名去掉扩展名。面板标题、历史记录、导出表和截图 / 录制文件名都用它；在面板顶部手动改名优先。</li>
   </ul>
 </section>
 
@@ -170,6 +171,7 @@ footer{margin:56px 0 0;padding:20px 0 48px;border-top:1px solid var(--line);colo
     <li><b>需要标注时按 <kbd>Shift</kbd>+<kbd>S</kbd></b>画面冻结在当前帧并打开标注窗口，期间视频保持暂停，关闭后恢复原来的播放状态。
       <ul>
         <li><b>画</b>：拖拽画矩形 / 椭圆 / 自由线条，<kbd>B</kbd> 在三种工具间切换。</li>
+    <li><b>光标自动匹配</b>：空白处是十字（画框）；悬停在未选中的标注上是 pointer（点击选中）；选中后移到标注上是 move（可拖动移动，拖动中为 grabbing）；移到 8 个手柄上变成对应方向的拉伸光标；输入文字时是 text。</li>
         <li><b>写</b>：在画面上点一下加文字，<kbd>Enter</kbd> 确认；贴边点击时文字会自动收进画面内。</li>
         <li><b>调</b>：底部工具条选颜色、粗细、字号，可开「嵌入时间码」把时间码写进图片右上角。检测到画面上的在线广告时，「嵌入时间码」左侧会多一个「<b>在线广告</b>」开关（默认开），关掉则这张标注截图不带广告；录制作暂不支持在线广告。</li>
         <li><b>改</b>：<kbd>Z</kbd> 撤销；点选某条标注后按 <kbd>Backspace</kbd> 删除。选中后可直接拖动移动；拖选中框上的 8 个小方块调整大小；<b>文字单击即可改内容</b>（也可拖动、缩放），图形（矩形 / 椭圆 / 笔画）同样可移动、缩放。</li>
@@ -226,12 +228,12 @@ footer{margin:56px 0 0;padding:20px 0 48px;border-top:1px solid var(--line);colo
   <h2>拿到片段表，逐条核对</h2>
   <p class="scene">客户或编导给了你一份<b>片段表 / 记录表</b>，你需要按表里的时间码一条条看过去，并截图留证。</p>
   <ol class="steps">
-    <li><b>导入表格</b>把 <span class="mono">.xlsx</span> 拖进面板，或点顶栏（设置右边、历史记录左边）的导入图标。导入可撤销：Toast 上的「撤销」按钮或 <kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Z</kbd>（含导入的其他视频明细）。也可以点弹窗里的「<b>粘贴文本导入</b>」，把「说明 + 时间码」的纯文本整段粘进去（如 <span class="mono">妙可蓝多解字空1: 00003006</span>，一行一条，表头行会被忽略），再点「下一步」即识别并进入确认清单。弹窗分三步：
+    <li><b>导入表格</b>把 <span class="mono">.xlsx</span> 拖进面板，或点顶栏（设置右边、历史记录左边）的导入图标。导入可撤销：Toast 上的「撤销」按钮或 <kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Z</kbd>（含导入的其他视频明细）。也可以点弹窗里的「<b>粘贴文本导入</b>」，把「说明 + 时间码」的纯文本整段粘进去（如 <span class="mono">示例备注1: 00003006</span>，一行一条，表头行会被忽略），再点「下一步」即识别并进入确认清单。弹窗分三步：
       <ul>
         <li><b>选择文件</b>：可一次拖多个；一个时间码都没识别到时会停在这一步提示原因。</li>
         <li><b>选择工作表</b>：只有一张表时自动跳过；<kbd>↑</kbd> <kbd>↓</kbd> 选择，<kbd>Enter</kbd> 下一步。</li>
         <li><b>确认导入</b>：清单里看到的就是将导入的内容，可直接改时间码和备注、删行或加行，再点「导入 N 条」。</li>
-        <li><b>备注匹配</b>：先勾选要匹配的记录，再点底部（删除按钮左侧）的<b>链接图标「匹配」按钮</b> —— 勾选标记则从包含它的片段里找备注，勾选片段则从区间内的标记里找备注，多个备注用 <b>&amp;</b> 连接、已有内容不重复。弹窗里每条会标明「标记 / 片段」和来源，**可以修改「匹配后」的内容，也可以取消勾选不想生效的记录**，点「应用所选」才写入。备注重复内容会合并：如「解字空A」「解字空B」→「解字空A&B」。</li>
+        <li><b>备注匹配</b>：先勾选要匹配的记录，再点底部（删除按钮左侧）的<b>链接图标「匹配」按钮</b> —— 勾选标记则从包含它的片段里找备注，勾选片段则从区间内的标记里找备注，多个备注用 <b>&amp;</b> 连接、已有内容不重复。弹窗里每条会标明「标记 / 片段」和来源，**可以修改「匹配后」的内容，也可以取消勾选不想生效的记录**，点「应用所选」才写入。备注重复内容会合并：如「备注A」「备注B」→「备注A&B」。</li>
       </ul>
     </li>
     <li><b>逐条跳转核对</b>在面板里点时间码跳过去看；不准的地方，停在正确的帧，用时间码右侧的 <b>↻</b> 按钮改成当前时间码。</li>
@@ -250,7 +252,7 @@ footer{margin:56px 0 0;padding:20px 0 48px;border-top:1px solid var(--line);colo
   <ol class="steps">
     <li><b>打开直播模式</b>直播页默认开启；其他页面在设置里打开（刷新后回到关闭）。顶部时间码变为系统时间 <span class="mono">HHMMSSFF</span>（按 25fps 折算帧号），状态标签显示 <span class="mono">LIVE</span>。</li>
     <li><b>照常打点、截图、录制</b>记录、截图和录制的时间码与文件名都使用系统时间。</li>
-    <li><b>回看</b>芒果TV 直播页可用 <kbd>←</kbd> <kbd>→</kbd> 回退 / 前进 30 秒。</li>
+    <li><b>回看</b>：方向键默认不绑定功能；可在「设置 → 修改快捷键」把逐秒键位设成 <kbd>←</kbd> <kbd>→</kbd> 等。</li>
   </ol>
   <div class="tip plain"><div>直播模式下时间码不对应视频位置，所以<b>按时间码跳转的功能都会停用</b>（输入跳转、点记录跳转、链接定位），「时间码显示回避」也会关闭。</div></div>
 </section>
@@ -261,7 +263,7 @@ footer{margin:56px 0 0;padding:20px 0 48px;border-top:1px solid var(--line);colo
   <h2>管理多个视频的记录</h2>
   <p class="scene">一周审了十几集，你想<b>回到之前的某一集</b>，或者<b>一次导出好几集</b>的日志。</p>
   <ul>
-    <li><b>历史记录</b>（面板右上角时钟图标）汇总所有打过点的视频，跨网站。右上角可按添加时间、修改时间或名称排序，并切换升降序；点某一行打开该视频。</li>
+    <li><b>历史记录</b>（面板右上角时钟图标）汇总所有打过点的视频，跨网站；<b>自动按节目分组</b>，组头可<b>全选</b>本组、点组名可<b>折叠 / 展开</b>（折叠状态会记住）；右上角可按添加时间、修改时间或名称排序，并切换升降序；点某一行打开该视频。</li>
     <li><b>批量导出</b>：勾选多个视频点「批量导出」，每个视频一份日志表，打包成 zip；只选一个时直接给 <span class="mono">.xlsx</span>。</li>
     <li><b>删除</b>：勾选后点垃圾桶图标，重启浏览器也不会再出现。</li>
     <li><b>换集不会丢</b>：每条记录挂在对应分集下，面板自动切换显示当前分集的记录。百度网盘按链接里的媒体地址区分视频，不受改名影响。</li>
@@ -276,6 +278,8 @@ footer{margin:56px 0 0;padding:20px 0 48px;border-top:1px solid var(--line);colo
     <tr><td>时间码显示回避</td><td>鼠标悬停画面时时间码下移，避开站点顶部遮挡（芒果TV 默认开）。</td></tr>
     <tr><td>应用于当前网页</td><td>实验功能：在其他网站上启用打点与记录，需要授权。</td></tr>
     <tr><td>高级录制编码/HiP</td><td>实验功能：录制改用 H.264 High Profile，画质更好但对显卡驱动要求更高。</td></tr>
+    <tr><td>网页刷新时自动重载</td><td>刷新网页即自动加载最新代码，不再需要手动重载插件。</td></tr>
+    <tr><td>修改快捷键</td><td>点按钮打开弹窗：逐帧 / 逐秒 / 减速加速可成对换键（←→、↑↓、PageUp/PageDown、, .、【】、+ -、J L）；标注截图 / 截图 / 录制 / 网页全屏 / 应用LUT / 打开日志记录每项可设 1–2 个按键；方向键默认不绑定；与网页自带快捷键冲突时覆盖网页快捷键。</td></tr>
   </table>
   <div class="tip plain"><div>亮色 / 暗色：把鼠标移到面板标题旁的橙色点上，圆点会变成太阳（切亮色）或月亮（切暗色），点一下切换；<b>只有圆点可点</b>，「日志记录」标题不触发。撤销：<kbd>Ctrl</kbd>+<kbd>Z</kbd> 或 <kbd>Z</kbd> 撤销上一步（打点 / 备注 / 颜色 / 时间码 / 导入 / 删除 / 插件触发的跳转）。</div></div>
 </section>
@@ -284,15 +288,14 @@ footer{margin:56px 0 0;padding:20px 0 48px;border-top:1px solid var(--line);colo
 <section id="keys">
   <div class="sec-tag">速查</div>
   <h2>快捷键</h2>
-  <p class="scene">焦点在输入框里（备注、搜索、时间码编辑）时，快捷键不会触发。</p>
+  <p class="scene">焦点在输入框里（备注、搜索、时间码编辑）时，快捷键不会触发。键位可在 <b>设置 → 修改快捷键</b> 里自定义：逐帧 / 逐秒 / 减速加速成对选择（←→、↑↓、PageUp/PageDown、, .、【】、+ -、J L，默认方向键不绑定）；标注截图 / 截图 / 录制 / 网页全屏 / 应用 LUT / 打开日志记录每项可设 1–2 个按键；与网页自带快捷键冲突时覆盖网页快捷键。下表为默认键位。</p>
   <div class="keys">
     <div class="kgroup"><h4>播放</h4>
       <div class="krow"><span><kbd>K</kbd></span><span>播放 / 暂停，恢复常速</span></div>
       <div class="krow"><span><kbd>J</kbd> <kbd>L</kbd></span><span>减速 / 加速</span></div>
       <div class="krow"><span><kbd>空格</kbd></span><span>恢复常速，不暂停</span></div>
       <div class="krow"><span><kbd>,</kbd> <kbd>.</kbd></span><span>后退 / 前进一帧</span></div>
-      <div class="krow"><span><kbd>↑</kbd> <kbd>↓</kbd></span><span>后退 / 前进 1 秒</span></div>
-      <div class="krow"><span><kbd>←</kbd> <kbd>→</kbd></span><span>直播回退 / 前进 30 秒</span></div>
+      <div class="krow"><span><kbd>PageUp</kbd> <kbd>PageDown</kbd></span><span>后退 / 前进 1 秒（可在设置 → 修改快捷键里换成 ↑ ↓ / ← → 等）</span></div>
     </div>
     <div class="kgroup"><h4>打点</h4>
       <div class="krow"><span><kbd>I</kbd> <kbd>O</kbd></span><span>入点 / 出点（组成片段）</span></div>
@@ -351,7 +354,7 @@ footer{margin:56px 0 0;padding:20px 0 48px;border-top:1px solid var(--line);colo
   <details><summary>换集后记录会丢吗</summary><div class="body">不会。每条记录都挂在对应分集下，面板会自动切换；「历史记录」里可以随时跳回任意分集。</div></details>
 </section>
 
-<footer><span>芒着拉片 | MG Player+ v5.1.1</span><span>YUMMi</span></footer>
+<footer><span>芒着拉片 | MG Player+ beta v5.2.0</span><span>YUMMi</span></footer>
 </main>
 <script src="help.js"></script>
 </body>

@@ -181,6 +181,15 @@ header:has(#settings-menu:not([hidden])) #btn-settings svg{transform:rotate(45de
 .hist-sort:hover{background-color:var(--row-h)}
 .hist-sort:focus-visible{outline:2px solid var(--orange);outline-offset:2px}
 .hist-list{overflow-y:auto;max-height:min(52vh,340px);display:flex;flex-direction:column;padding:0 6px 4px;scrollbar-width:thin}
+.hist-group{margin-bottom:2px}
+.hist-ghead{display:flex;align-items:center;gap:6px;min-height:26px;padding:3px 8px;margin-top:3px;border-radius:var(--r-md);background:var(--row);cursor:pointer;user-select:none}
+.hist-ghead:hover{background:var(--row-h)}
+.hist-gchev{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;width:10px;font-size:9px;line-height:1;color:var(--muted);transition:transform .15s var(--ease)}
+.hist-group.collapsed .hist-gchev{transform:rotate(-90deg)}
+.hist-gname{flex:1;min-width:0;font-size:12px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hist-gcount{flex-shrink:0;min-width:18px;height:16px;padding:0 5px;display:inline-flex;align-items:center;justify-content:center;border-radius:var(--pill);background:var(--card-brd);color:var(--muted);font-family:inherit;font-size:10px;font-weight:600;font-variant-numeric:tabular-nums}
+.hist-group.collapsed .hist-gbody{display:none}
+.hist-gchk{flex:0 0 auto;width:14px!important;height:14px!important;margin:0;accent-color:var(--orange);cursor:pointer}
 .hist-item{display:flex;align-items:center;gap:6px;padding:1px 8px;border-bottom:1px solid var(--row-brd);background:transparent;min-width:0;min-height:32px;cursor:pointer;transition:background .12s}
 .hist-item:last-child{border-bottom:none}
 .hist-item:hover{background:var(--row);border-radius:var(--r-md)}
@@ -190,7 +199,7 @@ header:has(#settings-menu:not([hidden])) #btn-settings svg{transform:rotate(45de
 .hist-item.sel + .hist-item.sel:not(:has(+ .hist-item.sel)){border-radius:0 0 var(--r-md) var(--r-md)}
 .hist-t{flex:1;min-width:0;font-size:12.5px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:color .12s}
 .hist-item:hover .hist-t{color:var(--orange)}
-.hist-meta{color:var(--orange);font-family:var(--mono);font-size:10px;font-weight:600;font-variant-numeric:tabular-nums;flex-shrink:0;white-space:nowrap;padding:2px 8px;border-radius:var(--pill);background:var(--lcd);box-shadow:var(--well)}
+.hist-meta{color:var(--orange);font-family:inherit;font-size:10.5px;font-weight:600;font-variant-numeric:tabular-nums;flex-shrink:0;white-space:nowrap;padding:2px 8px;border-radius:var(--pill);background:var(--lcd);box-shadow:var(--well)}
 .hist-empty{padding:30px 12px 26px;display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center;color:var(--faint);font-size:12px;line-height:1.5}
 .hist-empty::before{
   content:"";width:36px;height:36px;border-radius:50%;background:var(--row);border:1px solid var(--row-brd);
@@ -233,6 +242,28 @@ header:has(#settings-menu:not([hidden])) #btn-settings svg{transform:rotate(45de
 .mpp-modal-actions .mpp-ok:hover{background:var(--primary-h)}
 .mpp-modal-actions .danger,.mpp-modal-actions .mpp-ok.danger{background:var(--danger);color:#fff;box-shadow:0 1px 3px rgba(229,72,77,.25)}
 .mpp-modal-actions .danger:hover{background:var(--danger);filter:brightness(1.1)}
+/* ─── 修改快捷键弹窗 ─── */
+.sc-mask .sc-modal{width:416px;max-width:calc(100% - 24px);padding:16px 16px 14px}
+.sc-sect{font-size:11px;font-weight:700;color:var(--muted);margin:10px 0 4px;letter-spacing:.2px}
+.sc-pair,.sc-row{display:flex;align-items:center;gap:8px;min-height:30px}
+.sc-label{flex:1;min-width:0;font-size:12px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sc-pair select{flex:1;min-width:0;height:28px;border:1px solid var(--card-brd);border-radius:var(--r-md);background:var(--lcd);color:var(--text);font-size:11.5px;padding:0 6px;outline:none}
+.sc-pair select:focus{border-color:var(--orange)}
+.sc-keys{display:inline-flex;gap:4px;flex-shrink:0}
+.sc-key{min-width:56px;max-width:92px;height:26px;padding:0 8px;border:1px solid var(--card-brd);border-radius:var(--r-sm);background:var(--btn);color:var(--text);font-size:11px;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sc-key:hover{background:var(--btn-h)}
+.sc-key.on{border-color:var(--orange);color:var(--orange)}
+.sc-key.empty{color:var(--muted)}
+.sc-key.listening{border-color:var(--orange);color:var(--orange);animation:scPulse 1s ease-in-out infinite}
+@keyframes scPulse{50%{box-shadow:0 0 0 3px var(--orange-dk)}}
+.sc-hint{font-size:10.5px;color:var(--faint);line-height:1.55;margin:8px 0 2px}
+.sc-err{font-size:11px;color:var(--danger);line-height:1.45;margin-top:4px}
+.sc-err[hidden]{display:none}
+.sc-actions{align-items:center;margin-top:10px}
+.sc-actions .grow{flex:1}
+.sc-actions .sk-reset{background:var(--btn);color:var(--muted);box-shadow:var(--bevel);font-weight:500}
+.sc-actions .sk-reset:hover{background:var(--btn-h);color:var(--text)}
+
 .mpp-modal-actions .danger:focus{outline-color:var(--danger)}
 
 /* 6 位时间码读法确认 */

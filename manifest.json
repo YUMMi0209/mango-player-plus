@@ -1,34 +1,70 @@
 {
   "manifest_version": 3,
   "name": "__MSG_extName__",
-  "version": "5.1.1",
+  "version": "5.2.0",
   "default_locale": "zh_CN",
   "description": "__MSG_extDesc__",
-  "permissions": ["scripting", "sidePanel", "storage", "activeTab", "windows"],
-  "host_permissions": ["https://www.mgtv.com/*", "https://*.mgtv.com/*", "https://pan.baidu.com/*"],
-  "optional_host_permissions": ["<all_urls>"],
+  "permissions": [
+    "scripting",
+    "sidePanel",
+    "storage",
+    "activeTab",
+    "windows"
+  ],
+  "host_permissions": [
+    "https://www.mgtv.com/*",
+    "https://*.mgtv.com/*",
+    "https://pan.baidu.com/*"
+  ],
+  "optional_host_permissions": [
+    "<all_urls>"
+  ],
   "content_scripts": [
     {
-      "matches": ["https://www.mgtv.com/*", "https://*.mgtv.com/*", "https://pan.baidu.com/*"],
-      "js": ["content/tc-parse.js", "content/remux.js", "content/lut.js", "content/content.js", "content/control-bar.js"],
+      "matches": [
+        "https://www.mgtv.com/*",
+        "https://*.mgtv.com/*",
+        "https://pan.baidu.com/*"
+      ],
+      "js": [
+        "content/tc-parse.js",
+        "content/remux.js",
+        "content/lut.js",
+        "content/content.js",
+        "content/control-bar.js"
+      ],
       "run_at": "document_idle",
       "world": "MAIN"
     },
     {
-      "matches": ["https://www.mgtv.com/*", "https://*.mgtv.com/*", "https://pan.baidu.com/*"],
-      "js": ["content/bridge.js"],
+      "matches": [
+        "https://www.mgtv.com/*",
+        "https://*.mgtv.com/*",
+        "https://pan.baidu.com/*"
+      ],
+      "js": [
+        "content/bridge.js"
+      ],
       "run_at": "document_idle",
       "world": "ISOLATED"
     }
   ],
   "web_accessible_resources": [
     {
-      "resources": ["luts/*.cube", "rec-probe.html", "rec-probe.js"],
-      "matches": ["https://www.mgtv.com/*", "https://*.mgtv.com/*", "https://pan.baidu.com/*"]
+      "resources": [
+        "luts/*.cube",
+        "rec-probe.html",
+        "rec-probe.js"
+      ],
+      "matches": [
+        "https://www.mgtv.com/*",
+        "https://*.mgtv.com/*",
+        "https://pan.baidu.com/*"
+      ]
     }
   ],
   "action": {
-    "default_title": "芒着拉片 | MG Player+",
+    "default_title": "芒着拉片 | MG Player+ beta",
     "default_popup": "popup.html"
   },
   "background": {

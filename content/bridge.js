@@ -27,6 +27,7 @@
         const key = String(d.key || '').slice(0, 300);
         if (!key) return;
         const title = String(d.title || '').slice(0, 200);
+        const group = String(d.group || '').slice(0, 120);
         const url = String(d.url || '').slice(0, 2000);
         const marks = Number.isFinite(d.marks) ? Math.max(0, Math.min(9999, Math.floor(d.marks))) : 0;
         const inOut = Number.isFinite(d.inOut) ? Math.max(0, Math.min(9999, Math.floor(d.inOut))) : 0;
@@ -44,7 +45,7 @@
             }
             if (tGone && savedAt > tGone) delete gone[key];   // 删除之后又有新记录 → 解除墓碑
             const createdAt = Number.isFinite(d.createdAt) ? Math.min(Date.now() + 1000, Math.max(0, d.createdAt)) : savedAt;
-            map[key] = { title, url, marks, inOut, savedAt, createdAt };
+            map[key] = { title, url, marks, inOut, savedAt, createdAt, group: group || (map[key] && map[key].group) || '' };
           } else {
             delete map[key];
           }

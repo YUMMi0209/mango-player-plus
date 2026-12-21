@@ -44,7 +44,288 @@
     if (!arr.length) { delete rec.color; delete rec.colors; }
     else { rec.color = arr[0]; rec.colors = arr; }
   }
+  // ─── 快捷键配置（设置 → 修改快捷键；页面刷新后新代码自动生效）────────────
+  // 逐帧/逐秒/加减速：成对选择（默认方向键不绑定，可在设置里改成左右/上下等）
+  const STEP_PAIRS = {
+    lr: { label: '← / →', prev: 'ArrowLeft', next: 'ArrowRight' },
+    ud: { label: '↑ / ↓', prev: 'ArrowUp', next: 'ArrowDown' },
+    pg: { label: 'PageUp / PageDown', prev: 'PageUp', next: 'PageDown' },
+    comma: { label: ', / .', prev: ',', next: '.' },
+    bracket: { label: '【 / 】', prev: '【', next: '】' },
+    sign: { label: '+ / -', prev: '+', next: '-' },
+    jl: { label: 'J / L', prev: 'J', next: 'L' }
+  };
+  const DEFAULT_SHORTCUTS = {
+    stepFrame: 'comma', stepSecond: 'pg', speed: 'jl',
+    annotateShot: ['Shift+S'], screenshot: ['S'], record: ['R'], webFs: ['P'], lut: ['Q'], openLog: []
+  };
+  const SHORTCUT_ACTIONS = ['annotateShot', 'screenshot', 'record', 'webFs', 'lut', 'openLog'];
+  function shortcutsCfg() {
+    let raw = {};
+    try { raw = (window.__mgpSettings && window.__mgpSettings.shortcuts && typeof window.__mgpSettings.shortcuts === 'object') ? window.__mgpSettings.shortcuts : {}; } catch (e) { }
+    const cfg = {};
+    Object.keys(DEFAULT_SHORTCUTS).forEach(k => {
+      cfg[k] = Array.isArray(DEFAULT_SHORTCUTS[k]) ? DEFAULT_SHORTCUTS[k].slice() : DEFAULT_SHORTCUTS[k];
+    });
+    ['stepFrame', 'stepSecond', 'speed'].forEach(k => {
+      if (typeof raw[k] === 'string' && (raw[k] === '' || STEP_PAIRS[raw[k]])) cfg[k] = raw[k];
+    });
+    SHORTCUT_ACTIONS.forEach(k => {
+      if (Array.isArray(raw[k])) cfg[k] = raw[k].filter(x => typeof x === 'string' && x).slice(0, 2);
+    });
+    return cfg;
+  }
+  // 按键 → 规范化的组合键文本（与设置弹窗同一套规则）
+  function eventCombo(e) {
+    const code = e.code || '';
+    let key = '';
+    if (code === 'Equal') key = e.shiftKey ? '+' : '=';
+    else if (code === 'Comma') key = ',';
+    else if (code === 'Period') key = '.';
+    else if (code === 'BracketLeft') key = '【';
+    else if (code === 'BracketRight') key = '】';
+    else if (code === 'Minus') key = '-';
+    else if (code === 'NumpadAdd') key = '+';
+    else if (code === 'NumpadSubtract') key = '-';
+    else if (code === 'Space') key = 'Space';
+    else if (/^Key[A-Z]$/.test(code)) key = code.slice(3);
+    else if (/^Digit[0-9]$/.test(code)) key = code.slice(5);
+    else if (/^Numpad[0-9]$/.test(code)) key = code.slice(6);
+    else {
+      key = e.key;
+      if (key === ' ') key = 'Space';
+      else if (key && key.length === 1) key = key.toUpperCase();
+    }
+    const mods = [];
+    if (e.ctrlKey) mods.push('Ctrl');
+    if (e.altKey) mods.push('Alt');
+    if (e.metaKey) mods.push('Meta');
+    if (e.shiftKey && key !== '+') mods.push('Shift');
+    return (mods.length ? mods.join('+') + '+' : '') + key;
+  }
+  function isTypingEvt(e) {
+    // 自身 closed shadow 内的输入框：composedPath 可能拿不到内部节点，直接看 activeElement
+    try {
+      if (shadow && shadow.activeElement) {
+        const a = shadow.activeElement;
+        if (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.isContentEditable) return true;
+      }
+    } catch (e2) { }
+    let path = [];
+    try { path = (e.composedPath && e.composedPath()) || []; } catch (e2) { path = []; }
+    if (!path.length) path = [e.target];
+    for (const n of path) {
+      if (!n) continue;
+      if (n.tagName === 'INPUT' || n.tagName === 'TEXTAREA' || n.isContentEditable) return true;
+    }
+    return false;
+  }
+  function runShortcutAction(act) {
+    switch (act) {
+      case 'annotateShot': openAnnotate(); return;
+      case 'screenshot': captureScreenshot(false); return;
+      case 'record': toggleRecording().catch(() => { }); return;
+      case 'webFs': toggleWebFsKey(); return;
+      case 'lut': toggleLut(); return;
+      case 'openLog': requestLogWindow(); return;
+    }
+  }
   // 网页标题：直接读取 <title> 字段完整文本
+  // ─── 自动标题：芒果TV = 系列名 + 分集名 + 期数；百度网盘 = 视频文件名（去扩展名）───
+  const DERIV_RE_SRC = '(?:超前企划|加更版|加更|正片加码|纯享版|舞台纯享版|训练室全纪录|训练室|先导片|花絮|会员版|精彩看点|预告|抢先看|彩蛋|番外|特别篇|直拍|未播|精编版|复盘|备战篇)';
+  function stripTitleSiteSuffix(t) {
+    let s = String(t || '').replace(/\s+/g, ' ').trim();
+    // 站点后缀：芒果TV / 百度网盘（标题末尾通常带 " - 站点名..." 或 "_站点名"）
+    s = s.replace(new RegExp('\\s*[-_|–—]?\\s*(?:芒果TV|芒果tv|MangoTV|mgtv)\\s*[-_|–—]?[^]*$', 'i'), '').trim();
+    s = s.replace(/\s*[-_|–—]?\s*百度网盘[^]*$/i, '').trim();
+    // 标题里如果还带站点名前缀（如 "我在@芒果TV 看..."）也清掉
+    s = s.replace(/^(?:我在\s*@?\s*芒果TV\s*看|芒果TV\s*[-_|:：]?\s*)/i, '').trim();
+    return s;
+  }
+  function fileTitleFromName(name) {
+    const s = String(name || '').replace(/\.(mp4|mkv|mov|avi|flv|wmv|webm|m4v|ts|m2ts|mts|rmvb|rm|3gp|mpg|mpeg|vob|f4v|asf|divx|dat)$/i, '');
+    return s.replace(/\s+/g, ' ').trim();
+  }
+  function baseNameOfPath(p) {
+    let s = String(p || '');
+    try { s = decodeURIComponent(s); } catch (e) { }
+    s = s.replace(/\\/g, '/').replace(/[?#].*$/, '').replace(/\/+$/, '');
+    const seg = s.split('/').filter(Boolean).pop() || '';
+    try { s = decodeURIComponent(seg); } catch (e) { s = seg; }
+    return fileTitleFromName(s);
+  }
+  function baiduFpathRaw() {
+    try {
+      const urls = [String(location.href || ''), String(location.hash || '')];
+      for (const u of urls) {
+        const m = /[?&](?:amp;)?fpath=([^&#]+)/i.exec(u);
+        if (m && m[1]) { try { return decodeURIComponent(m[1]); } catch (e) { return m[1]; } }
+      }
+    } catch (e) { }
+    return '';
+  }
+  // 从自动标题里还原「节目 / 系列」：去掉期数、分集衍生词、季数上下标等尾部
+  function groupFromAutoTitle(title) {
+    let s = String(title || '').replace(/\s+/g, ' ').trim();
+    const orig = s;
+    if (!s) return '';
+    for (let guard = 0; guard < 10; guard++) {
+      const before = s;
+      s = s.replace(new RegExp('\\s*' + DERIV_RE_SRC + '\\s*$'), '').trim();
+      s = s.replace(/\s*第\s*(?:\d+|[零一二两三四五六七八九十百]+)\s*[期集话回]\s*(?:[（(]?\s*(?:上|下|中|加更|PLUS|plus)\s*[）)]?)?\s*$/gi, '').trim();
+      s = s.replace(/\s*[（(]\s*(?:上|下|中)\s*[）)]\s*$/g, '').trim();
+      s = s.replace(/\s*EP\.?\s*\d+\s*$/i, '').trim();
+      s = s.replace(/[\s\-–—|·:：]+$/g, '').trim();
+      if (s === before) break;
+    }
+    return s || orig;
+  }
+  function mgtvVideoInfo() {
+    try {
+      const N = window.__NUXT__;
+      if (!N) return null;
+      const direct = N && N.state && N.state.todos && N.state.todos.VIDEOINFO;
+      if (direct && direct.video && Promise && typeof direct.video.partName === 'string') return direct;
+      if (direct && direct.video) return direct;
+      const seen = new Set();
+      const stack = [[N, 0]];
+      let scanned = 0;
+      while (stack.length && scanned < 5000) {
+        const item = stack.pop();
+        const o = item[0], d = item[1];
+        scanned++;
+        if (!o || typeof o !== 'object' || d > 9 || seen.has(o)) continue;
+        seen.add(o);
+        if (o.video && typeof o.video.partName === 'string' && o.clip && typeof o.clip.clipName === 'string') return o;
+        if (o.VIDEOINFO && o.VIDEOINFO.video) return o.VIDEOINFO;
+        let ks = [];
+        try { ks = Object.keys(o); } catch (e) { }
+        for (const k of ks) {
+          if (ks.length > 400 && k !== 'state' && k !== 'todos') continue;
+          let v;
+          try { v = o[k]; } catch (e) { continue; }
+          if (v && typeof v === 'object') stack.push([v, d + 1]);
+        }
+      }
+      return null;
+    } catch (e) { return null; }
+  }
+  function mgtvAutoInfo() {
+    if (!/(^|\.)mgtv\.com$/i.test(location.hostname)) return null;
+    let full = '';
+    try {
+      const scripts = document.querySelectorAll('script[type="application/ld+json"]');
+      for (const sc of scripts) {
+        if (full) break;
+        try {
+          const j = JSON.parse(sc.textContent || '');
+          const arr = Array.isArray(j) ? j : [j];
+          for (const x of arr) {
+            if (x && typeof x.name === 'string' && /VideoObject|TVEpisode|Movie|Episode/.test(String(x['@type'] || '')) && x.name.trim()) { full = x.name; break; }
+          }
+        } catch (e) { }
+      }
+    } catch (e) { }
+    const vi = mgtvVideoInfo();
+    if (!full && vi && vi.video && typeof vi.video.partName === 'string') full = vi.video.partName;
+    if (!full) full = stripTitleSiteSuffix(document.title);
+    full = stripTitleSiteSuffix(full);
+    if (!full) return null;
+    let series = (vi && vi.clip && typeof vi.clip.clipName === 'string') ? String(vi.clip.clipName).trim() : '';
+    if (series) series = stripTitleSiteSuffix(series);
+    if (!series) {
+      try {
+        const h = document.querySelector('.mgtv-player-aside-info__title');
+        if (h) series = stripTitleSiteSuffix(String(h.textContent || '').replace(/详情.*$/, '').trim());
+      } catch (e) { }
+    }
+    let rest = '';
+    if (series && full.indexOf(series) === 0) {
+      // 系列名可能不带年份/季数（如「示例节目」）而标题是「示例节目2026」→ 跟上紧跟的数字
+      const ym = /^[0-9０-９]{1,4}/.exec(full.slice(series.length));
+      if (ym) series += ym[0];
+      rest = full.slice(series.length);
+    } else {
+      // 标题里切-series：第一个「第N期/集」、常见分集词或冒号之前
+      const cutRe = new RegExp('第\\s*(?:\\d+|[零一二两三四五六七八九十百]+)\\s*[期集话回]|' + DERIV_RE_SRC);
+      const mm = cutRe.exec(full);
+      let cutAt = mm ? mm.index : full.search(/[:：]/);
+      if (cutAt > 0) { series = full.slice(0, cutAt).trim(); rest = full.slice(cutAt); }
+      else { series = ''; rest = full; }
+    }
+    rest = rest.replace(/^[\s\-–—|:：·]+/, '');
+    let head = rest;
+    const ci = rest.search(/[:：]/);
+    if (ci >= 0) head = rest.slice(0, ci);
+    let ep = '', label = '';
+    const m = /第\s*([0-9０-９]+|[零一二两三四五六七八九十百]+)\s*([期集话回])\s*(?:[（(]?\s*(上|下|中|加更|PLUS|plus)\s*[）)]?)?/.exec(head);
+    if (m) {
+      ep = '第' + m[1] + m[2] + (m[3] || '');
+      label = (head.slice(0, m.index) + ' ' + head.slice(m.index + m[0].length)).trim();
+    } else {
+      const me = /\bEP\.?\s*(\d+)\b/i.exec(head);
+      if (me) { ep = 'EP' + me[1]; label = (head.slice(0, me.index) + ' ' + head.slice(me.index + me[0].length)).trim(); }
+      else label = head.trim();
+    }
+    label = label.replace(/[\s\-–—|·:：]+/g, ' ').replace(/^[\s\-–—|·:：]+|[\s\-–—|·:：]+$/g, '').trim();
+    if (label.length > 24) label = label.slice(0, 24).trim();
+    if (label && (label === series || label === ep)) label = '';
+    if (!series) return { title: full, group: full };
+    const parts = [series];
+    if (label) parts.push(label);
+    if (ep) parts.push(ep);
+    return { title: parts.join(' ').replace(/\s+/g, ' ').trim(), group: series };
+  }
+  function baiduAutoInfo() {
+    if (!/^(pan|yun)\.baidu\.com$/i.test(location.hostname)) return null;
+    const cand = [];
+    const fp = baiduFpathRaw();
+    if (fp) { const b = baseNameOfPath(fp); if (b) cand.push(b); }
+    // DOM 上的文件名 / 播放标题（只取短文本）
+    const sels = ['[class*="video-title"]', '[class*="videoTitle"]', '[class*="player-title"]', '[class*="playerTitle"]',
+      '[class*="file-name"]', '[class*="fileName"]', '[class*="file_title"]', '[class*="fileTitle"]',
+      '[class*="video-name"]', '[class*="videoName"]', '.video-title', '.file-name'];
+    for (const sel of sels) {
+      try {
+        const els = document.querySelectorAll(sel);
+        for (let i = 0; i < els.length && i < 6; i++) {
+          const tx = String(els[i].textContent || '').trim();
+          if (tx && tx.length <= 160) { cand.push(fileTitleFromName(tx)); break; }
+        }
+      } catch (e) { }
+    }
+    const v = window.__mgp_video || video;
+    try { if (v && v.title) { const t = String(v.title).trim(); if (t && t.length <= 160) cand.push(fileTitleFromName(t)); } } catch (e) { }
+    const dt = fileTitleFromName(stripTitleSiteSuffix(document.title));
+    if (dt) cand.push(dt);
+    try {
+      const src = (v && (v.currentSrc || v.src)) || '';
+      if (src) { try { const u = new URL(src, location.href); const b = baseNameOfPath(u.pathname); if (b) cand.push(b); } catch (e) { } }
+    } catch (e) { }
+    let title = '';
+    for (const c of cand) { if (c) { title = c; break; } }
+    if (!title) return null;
+    return { title: title, group: groupFromAutoTitle(title) };
+  }
+  let autoTitleCache = { key: '\u0000', info: null };
+  function autoTitleInfo() {
+    let key = '';
+    try {
+      const v = window.__mgp_video || video;
+      key = location.href + '|' + document.title + '|' + (v ? (v.currentSrc || v.src || '') : '');
+    } catch (e) { }
+    if (autoTitleCache.key === key) return autoTitleCache.info;
+    let info = null;
+    try {
+      const h = location.hostname;
+      if (/(^|\.)mgtv\.com$/i.test(h)) info = mgtvAutoInfo();
+      else if (/^(pan|yun)\.baidu\.com$/i.test(h)) info = baiduAutoInfo();
+    } catch (e) { info = null; }
+    autoTitleCache = { key: key, info: info };
+    return info;
+  }
+  function autoTitle() { const i = autoTitleInfo(); return (i && i.title) ? i.title : ''; }
+  function autoGroup() { const i = autoTitleInfo(); return (i && i.group) ? i.group : ''; }
   function pageTitle() {
     return (document.title || '').trim();
   }
@@ -281,12 +562,15 @@
     try {
       const titles = JSON.parse(localStorage.getItem('mpp_titles') || '{}') || {};
       const cur = titles[videoKey()];
+      const userT = autoTitle();
+      const autoGrp = autoGroup();
       if (cur && cur.custom === true) {
-        titleTxt = cur.title || pageTitle();
-        titles[videoKey()] = { title: titleTxt, url: location.href, custom: true };
+        titleTxt = cur.title || userT || pageTitle();
+        titles[videoKey()] = { title: titleTxt, url: location.href, custom: true,
+          group: cur.group || autoGrp || '' };
       } else {
-        titleTxt = pageTitle();
-        titles[videoKey()] = { title: titleTxt, url: location.href };
+        titleTxt = userT || pageTitle();
+        titles[videoKey()] = { title: titleTxt, url: location.href, group: autoGrp || (cur && cur.group) || '' };
       }
       localStorage.setItem('mpp_titles', JSON.stringify(titles));
     } catch (e) { }
@@ -296,6 +580,7 @@
         __mgp: 'history',
         key: videoKey(),
         title: titleTxt,
+        group: autoGroup() || groupFromAutoTitle(titleTxt),
         url: location.href,
         marks: logs.marks.length,
         inOut: logs.inOut.length,
@@ -2049,6 +2334,8 @@
       const e = titles[videoKey()];
       if (e && e.custom === true && String(e.title || '').trim()) return String(e.title).trim();
     } catch (e) { }
+    const a = autoTitle();
+    if (a) return a;
     return pageTitle();
   }
   // 截图：copyOnly=true 仅复制到剪贴板（C 键）；false 下载 PNG 并复制（S 键）
@@ -3674,80 +3961,71 @@
   // 画面与记录时间码不符（站点播放器会把 seek 吸附到更早的位置）
   function jumpIn() { if (rtOn()) { mgpToast('直播模式：已停用按时间码跳转', true); return; } if (state.inPoint === null || !video) return; recStopTime = null; jumpAligned(state.inPoint); state.tcMode = 'in'; mgpToast('入点 ( ' + fmtTC(state.inPoint) + ' | 0s )'); clearTimeout(stateTimer); stateTimer = setTimeout(() => { state.tcMode = 'live'; saveState(); }, 2000); }
   function jumpOut() { if (rtOn()) { mgpToast('直播模式：已停用按时间码跳转', true); return; } if (state.outPoint === null || !video) return; recStopTime = null; jumpAligned(state.outPoint); const dur = state.outPoint - (state.inPoint||0); const sec = Math.round(dur*2)/2; state.tcMode = 'ot'; mgpToast('出点 ( ' + fmtTC(state.outPoint) + ' | ' + sec + 's )'); clearTimeout(stateTimer); stateTimer = setTimeout(() => { state.tcMode = 'live'; saveState(); }, 2000); }
-  document.addEventListener('keydown', e => {
+  window.addEventListener('keydown', e => {
     if (annHost) return;   // 标注窗口打开期间：快捷键由标注窗口接管
-    if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable) return;
+    if (isTypingEvt(e)) return;
+    // 任何用户按键都作废进行中的跳转校正（用户操作优先；捕获阶段的 stopPropagation 会挡住冒泡的 token 监听）
+    try { bumpJumpToken(); } catch (err) { }
     // 撤销：Ctrl+Z / ⌘Z，或直接按 z（Shift+Z 不拦，留给其它组合）
     if ((e.key === 'z' || e.key === 'Z') && !e.shiftKey && !e.altKey) {
       e.preventDefault();
       doUndo();
       return;
     }
-    // 放行带修饰键的组合：Ctrl/Cmd+S（保存网页）等浏览器快捷键不应被扩展占用
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (!hostOk()) return;
     if (!video) return;
-    // JKL navigation
-    if (!e.shiftKey && (e.key === 'j' || e.key === 'J')) { e.preventDefault(); if (video.paused) video.play().catch(()=>{}); speedDown(); return; }
-    if (!e.shiftKey && (e.key === 'k' || e.key === 'K')) { e.preventDefault(); video.paused ? video.play().catch(()=>{}) : video.pause(); resetSpeed(); return; }
-    if (!e.shiftKey && (e.key === 'l' || e.key === 'L')) { e.preventDefault(); if (video.paused) video.play().catch(()=>{}); speedUp(); return; }
-    if (!e.shiftKey && e.key === ' ') { e.preventDefault(); resetSpeed(); return; }
-    // Shift combos
-    if (e.shiftKey && (e.key === 'I' || e.key === 'i')) { e.preventDefault(); jumpIn(); return; }
-    if (e.shiftKey && (e.key === 'O' || e.key === 'o')) { e.preventDefault(); jumpOut(); return; }
-    if (e.shiftKey && (e.key === 'M' || e.key === 'm')) { e.preventDefault(); if (state.markTime !== null) { jumpAligned(state.markTime); state.tcMode = 'mk'; mgpToast('标记点 ( ' + fmtTC(state.markTime) + ' )'); clearTimeout(stateTimer); stateTimer = setTimeout(() => { state.tcMode = 'live'; saveState(); }, 2000); } return; }
-    // Shift+S：截图并在标注窗口中标注（红框 / 白边红字文本），Enter 保存 / Esc 取消
-    if (e.shiftKey && (e.key === 'S' || e.key === 's')) { e.preventDefault(); openAnnotate(); return; }
-    if (e.shiftKey) return;
-    // 逐帧：中文输入法（macOS 默认拼音）会把 , . 变成全角「，」「。」，e.key 跟着变，
-    // 只认半角就会「按了没反应」。这里同时认全角字符与物理键位（e.code），键盘布局/输入法都不影响
-    const kPrevFrame = e.key === ',' || e.key === '，' || e.key === '､' || e.code === 'Comma';
-    const kNextFrame = e.key === '.' || e.key === '。' || e.code === 'Period';
-    if (kPrevFrame) {
-      e.preventDefault();
+    const sc = shortcutsCfg();
+    const combo = eventCombo(e);
+    // ① 可自定义的功能键（1-2 个）：捕获阶段先处理 → 与网页自带快捷键冲突时覆盖网页
+    for (const act of SHORTCUT_ACTIONS) {
+      if ((sc[act] || []).indexOf(combo) >= 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        try { e.stopImmediatePropagation(); } catch (err) { }
+        runShortcutAction(act);
+        return;
+      }
+    }
+    // ② 逐帧 / 逐秒 / 减速加速：成对选择，默认仅 , . / PageUp PageDown / J L（方向键不绑定）
+    const tryStep = (pairId, prevFn, nextFn) => {
+      const p = STEP_PAIRS[pairId];
+      if (!p) return false;
+      if (combo === p.prev) { e.preventDefault(); prevFn(); return true; }
+      if (combo === p.next) { e.preventDefault(); nextFn(); return true; }
+      return false;
+    };
+    if (tryStep(sc.stepFrame, () => {
       video.currentTime = Math.max(getSeekableStart(), video.currentTime - 1 / FPS);
       mgpToast('前一帧 ( ' + fmtTC(dispTime()) + ' )');
-      return;
-    }
-    if (kNextFrame) {
-      e.preventDefault();
+    }, () => {
       video.currentTime = Math.min(video.duration || Infinity, video.currentTime + 1 / FPS);
       mgpToast('后一帧 ( ' + fmtTC(dispTime()) + ' )');
-      return;
-    }
-    // ↑ / ↓：后退 / 前进 1 秒（与 PageUp / PageDown 同义，单手更顺手）
-    if (e.key === 'ArrowUp' || e.code === 'ArrowUp') {
-      e.preventDefault();
+    })) return;
+    if (tryStep(sc.stepSecond, () => {
       video.currentTime = Math.max(getSeekableStart(), video.currentTime - 1);
       mgpToast('后退 1s ( ' + fmtTC(dispTime()) + ' )', true);
-      return;
-    }
-    if (e.key === 'ArrowDown' || e.code === 'ArrowDown') {
-      e.preventDefault();
+    }, () => {
       video.currentTime = Math.min(video.duration || Infinity, video.currentTime + 1);
       mgpToast('前进 1s ( ' + fmtTC(dispTime()) + ' )', true);
-      return;
-    }
+    })) return;
+    if (tryStep(sc.speed, () => { speedDown(); }, () => { speedUp(); })) return;
+    // 放行带修饰键的组合：Ctrl/Cmd+S（保存网页）等浏览器快捷键不应被扩展占用（自定义键除外）
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (!e.shiftKey && (e.key === 'k' || e.key === 'K')) { e.preventDefault(); video.paused ? video.play().catch(()=>{}) : video.pause(); resetSpeed(); return; }
+    if (!e.shiftKey && e.key === ' ') { e.preventDefault(); resetSpeed(); return; }
+    // Shift combos（固定）
+    if (e.shiftKey && (e.key === 'I' || e.key === 'i')) { e.preventDefault(); jumpIn(); return; }
+    if (e.shiftKey && (e.key === 'O' || e.key === 'o')) { e.preventDefault(); jumpOut(); return; }
+    if (e.shiftKey && (e.key === 'M' || e.key === 'm')) { e.preventDefault(); if (state.markTime !== null) { jumpAligned(state.markTime); state.tcMode = 'mk'; mgpToast('标记点 ( ' + fmtTC(state.markTime) + ' )', true); } else mgpToast('还没打过标记点', true); return; }
+    if (e.shiftKey) return;
     switch (e.key) {
-      // PageUp / PageDown：后退 / 前进 1 秒；preventDefault 阻止浏览器默认翻页滚动
-      case 'PageDown': e.preventDefault(); video.currentTime = Math.min(video.duration||Infinity, video.currentTime + 1); mgpToast('前进 1s ( ' + fmtTC(dispTime()) + ' )'); break;
-      case 'PageUp': e.preventDefault(); video.currentTime = Math.max(getSeekableStart(), video.currentTime - 1); mgpToast('后退 1s ( ' + fmtTC(dispTime()) + ' )'); break;
-      // 直播回退：← / → 回退 / 前进 30 秒
-      case 'ArrowLeft': if (isLivePage()) { e.preventDefault(); seekRel(-30); } break;
-      case 'ArrowRight': if (isLivePage()) { e.preventDefault(); seekRel(30); } break;
       case 'i': case 'I': if (!recordingInternal) { if (loggingActive()) { e.preventDefault(); markIn(); } else { e.preventDefault(); mgpToast('日志记录已关闭'); } } break;
       case 'o': case 'O': if (!recordingInternal && state.inPoint !== null) { if (loggingActive()) { e.preventDefault(); markOut(); } else { e.preventDefault(); mgpToast('日志记录已关闭'); } } break;
       case 'm': case 'M': if (!recordingInternal) { if (loggingActive()) { e.preventDefault(); mark(); } else { e.preventDefault(); mgpToast('日志记录已关闭'); } } break;
-      case 'r': case 'R': e.preventDefault(); toggleRecording().catch(() => { }); break;
-      case 's': case 'S': e.preventDefault(); captureScreenshot(false); break;
-      // C：截图并复制到剪贴板（不下载，与标注窗口内 C 行为一致）
+      // C：截图并复制到剪贴板（不下载，与标注窗口内 C 行为一致）——固定键，不随自定义配置变化
       case 'c': case 'C': e.preventDefault(); captureScreenshot(true); break;
-      // Q：进网页全屏并应用 LUT；已在全屏里则应用 / 取消（不退出全屏，退出只按 Esc / P）
-      case 'q': case 'Q': e.preventDefault(); toggleLut(); break;
-      // P：只切换网页全屏（不带颜色查找表）；再按 P 或 Esc 退出
-      case 'p': case 'P': e.preventDefault(); toggleWebFsKey(); break;
     }
-  });
+  }, true);
   // ─── 颜色查找表（Q 键：在 REC.709 / SLog3 / CLog3 之间循环）───────────
   // 不再有设置项：Q 每次往前切一档，顺序 REC.709 → SLog3 → CLog3 → REC.709…（档位状态见网页全屏一节）
   // REC.709 = 不套 LUT（原始 / 已调色画面）；另两档套相机官方 Look LUT。
@@ -3853,6 +4131,30 @@
   let annShowAds = true;   // 标注截图里是否带在线广告（界面开关，默认开；检测到广告才显示）
   let annHasAds = false;   // 打开标注窗口时是否检测到在线广告
   let annResize = null;    // 调整大小中：{ idx, handle, from, orig, bbox, moved }
+  // 光标随操作 / 悬停自动切换：空白=十字画框；未选中标注=pointer(选择)；已选中标注=move(移动)；
+  // 选中标注的 8 个手柄=按方向拉伸(resize)；拖动中=grabbing；文字输入=text
+  let annHover = null;     // 最近一次悬停在画布上的位置（原始像素坐标）
+  const ANN_HANDLE_CURSOR = {
+    nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize',
+    n: 'ns-resize', s: 'ns-resize', e: 'ew-resize', w: 'ew-resize'
+  };
+  function annCursorAt(p) {
+    if (annPendingText) return 'text';
+    if (annResize) return ANN_HANDLE_CURSOR[annResize.handle] || 'default';
+    if (annMove) return annMove.moved ? 'grabbing' : 'move';
+    if (annStroke || annDrag) return 'crosshair';
+    if (!p) return 'crosshair';
+    const h = annHandleAt(p);
+    if (h) return ANN_HANDLE_CURSOR[h] || 'default';
+    const hit = annHitTest(p);
+    if (hit >= 0) return hit === annSel ? 'move' : 'pointer';
+    return 'crosshair';
+  }
+  function annUpdateCursor(p) {
+    if (p) annHover = p;
+    if (!annCanvas) return;
+    annCanvas.style.cursor = annCursorAt(p || annHover);
+  }
   let annTC = '';          // 嵌入的时间码文本（进入标注时捕获，HH:MM:SS:FF）
   let lastCaptureTC = '';  // 最近一次截图解析出的时间码（诊断用）
   let annShotSec = 0;      // 标注截图对应的视频时间（校准后更新）
@@ -4357,7 +4659,7 @@
     const p = annPendingText;
     annPendingText = null;
     annTextInput.hidden = true;
-    if (annCanvas) annCanvas.style.cursor = '';
+    try { annUpdateCursor(); } catch (e) { }
     if (annEditingIdx >= 0 && annAnnots[annEditingIdx]) {
       // 改已有文字：只换内容，位置 / 字号 / 颜色保持
       const a = annAnnots[annEditingIdx];
@@ -4374,7 +4676,7 @@
     annPendingText = null;
     annEditingIdx = -1;
     if (annTextInput) annTextInput.hidden = true;
-    if (annCanvas) annCanvas.style.cursor = '';
+    try { annUpdateCursor(); } catch (e) { }
     annRedraw();
   }
   // 开始编辑一段新文本（点击空白处触发）
@@ -4643,6 +4945,7 @@
     annCtx = canvas.getContext('2d');
     annAnnots = [];
     annSel = -1;
+    annHover = null;
     // 标注期间视频必须保持暂停（openAnnotate 已记下打开前是否在播，关闭时恢复）
     try { if (video) video.pause(); } catch (e) { }
     // 按实测可用空间等比缩放（原始像素不缩放，坐标按 scale 换算）：整窗不出滚动条
@@ -4816,6 +5119,16 @@
         }
       }
     });
+    // 光标自动匹配（悬停 / 选择 / 移动 / 拉伸 / 画框 / 文字输入）
+    canvas.addEventListener('pointermove', e => { try { annUpdateCursor(annPos(e)); } catch (err) { } });
+    canvas.addEventListener('pointerdown', e => { try { annUpdateCursor(annPos(e)); } catch (err) { } });
+    canvas.addEventListener('pointerup', e => { setTimeout(() => { try { annUpdateCursor(annPos(e)); } catch (err) { } }, 0); });
+    canvas.addEventListener('pointercancel', e => { setTimeout(() => { try { annUpdateCursor(annPos(e)); } catch (err) { } }, 0); });
+    canvas.addEventListener('pointerleave', () => {
+      if (annResize || annMove || annStroke || annDrag || annPendingText) return;
+      annHover = null;
+      try { annUpdateCursor(null); } catch (err) { }
+    });
     // 文本输入：Enter 确认标注 / Esc 取消输入；失焦确认（点保存按钮时文本先落定）
     inp.addEventListener('keydown', e => {
       e.stopPropagation();
@@ -4860,6 +5173,7 @@
         playing: video ? !video.paused : null,
         stroke: annStroke ? { moved: Math.round(annStroke.moved), n: annStroke.pts.length } : null,
         dragging: !!annDrag,
+        cursor: annCanvas ? (annCanvas.style.cursor || getComputedStyle(annCanvas).cursor) : '',
         color: annColor,
         tool: annTool,
         brushIdx: annBrushIdx,
@@ -4890,7 +5204,7 @@
       sizesEl.classList.add('active');
       sr.querySelectorAll('#ann-sizes .ann-size').forEach(b => b.classList.toggle('on', +b.dataset.b === annBrushIdx));
       if (fontsEl) fontsEl.querySelectorAll('.ann-size').forEach(b => b.classList.toggle('on', +b.dataset.f === annFontIdx));
-      canvas.style.cursor = 'crosshair';
+      try { annUpdateCursor(); } catch (err) { }
     };
     if (colorsEl) colorsEl.addEventListener('click', e => {
       const b = e.target.closest('.ann-dot');
@@ -5445,6 +5759,8 @@
     getRealtime() { return rtOn(); },
     setRealtime(on) { return setRtTime(on); },
     getLogs() { return JSON.parse(JSON.stringify(logs)); },
+    getAutoTitle() { try { return autoTitle(); } catch (e) { return ''; } },
+    getAutoGroup() { try { return autoGroup(); } catch (e) { return ''; } },
     jumpTo(t) {
       if (rtOn()) { try { mgpToast('直播模式：已停用按时间码跳转', true); } catch (e) { } return false; }
       if (!video) return false;
@@ -5532,10 +5848,11 @@
       const key = videoKey();
       if (!clean) {
         const cur = titles[key];
-        if (cur) { delete cur.custom; cur.title = pageTitle(); }
+        if (cur) { delete cur.custom; cur.title = autoTitle() || pageTitle(); cur.group = autoGroup() || cur.group || ''; }
         localStorage.setItem('mpp_titles', JSON.stringify(titles));
       } else {
-        titles[key] = { title: clean, url: location.href, custom: true };
+        const prevT = titles[key] || {};
+        titles[key] = { title: clean, url: location.href, custom: true, group: autoGroup() || prevT.group || '' };
         localStorage.setItem('mpp_titles', JSON.stringify(titles));
         logs.marks.forEach(m => { m.title = clean; });
         logs.inOut.forEach(u => { u.title = clean; });

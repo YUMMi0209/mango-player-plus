@@ -20,7 +20,7 @@ MPP.init({
   btnAll: '#btn-all',
   btnClear: '#btn-clear',
   btnExport: '#btn-export',
-  btnReload: '#btn-reload',
+  btnShortcuts: '#btn-shortcuts',
   btnSettings: '#btn-settings',
   settingsMenu: '#settings-menu',
   btnMode: '#btn-mode',

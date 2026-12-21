@@ -63,9 +63,23 @@ const MPP = (() => {
       try {
         const t = JSON.parse(localStorage.getItem('mpp_titles') || '{}') || {};
         const e = t[vkey()];
+        // 用户手动改过的标题优先
+        if (e && e.custom === true && String(e.title || '').trim()) return String(e.title).trim();
+      } catch (e) { }
+      // 未手动改名：芒果TV / 百度网盘自动标题优先（系列名+分集名+期数 或 文件名）
+      try {
+        if (window.__mgpAPI && typeof window.__mgpAPI.getAutoTitle === 'function') {
+          const a = String(window.__mgpAPI.getAutoTitle() || '').trim();
+          if (a) return a;
+        }
+      } catch (e) { }
+      try {
+        const t = JSON.parse(localStorage.getItem('mpp_titles') || '{}') || {};
+        const e = t[vkey()];
         if (e && String(e.title || '').trim()) return String(e.title).trim();
       } catch (e) { }
-      return (document.title || '').trim();
+      // 最后兜底：页面标题（去掉站点后缀）
+      return (document.title || '').replace(/\s*[-_|–—]?\s*(?:芒果TV|芒果tv|MangoTV|mgtv|百度网盘)[^]*$/i, '').trim() || (document.title || '').trim();
     }
     let data;
     // 旧版本页面残留的 __mgpAPI 缺少 clearAll，其内存缓存可能与本地存储不一致，
@@ -350,7 +364,7 @@ const MPP = (() => {
           ? (Math.round(u.inTime * 100) / 100) + '|' + (Math.round(u.outTime * 100) / 100)
           : (u && u.inTC ? (u.inTC + '|' + u.outTC) : null))
         .filter(Boolean).slice(0, 400);
-      out.push({ key: k, title: String(t.title || '').trim(), url: t.url || '', marks, inOut,
+      out.push({ key: k, title: String(t.title || '').trim(), group: String(t.group || '').trim(), url: t.url || '', marks, inOut,
         times: times, ioKeys: ioKeys,
         savedAt: Number(e.savedAt) || 0, createdAt: Number(e.createdAt) || Number(e.savedAt) || 0 });
     }
@@ -764,7 +778,7 @@ const MPP = (() => {
     els.btnAll = $(cfg.btnAll);
     els.btnClear = $(cfg.btnClear);
     els.btnExport = $(cfg.btnExport);
-    els.btnReload = $(cfg.btnReload);
+    els.btnShortcuts = $(cfg.btnShortcuts);
     els.btnSettings = $(cfg.btnSettings);
     els.settingsMenu = $(cfg.settingsMenu);
     els.btnMode = $(cfg.btnMode);
@@ -824,17 +838,14 @@ const MPP = (() => {
     els.histSortDir = $('#hist-sort-dir');
     els.histSelInfo = $('#hist-sel');
     els.togRecHigh = $('#tog-rec-high');
-    if (isWindowMode()) document.title = '芒着拉片 | MG Player+';
+    if (isWindowMode()) document.title = '芒着拉片 | MG Player+ beta';
     bindList(els.mkList);
     if (els.ioList !== els.mkList) bindList(els.ioList);
     els.btnAll.addEventListener('click', toggleAll);
     bindSearch();
     els.btnClear.addEventListener('click', clearSel);
     els.btnExport.addEventListener('click', exportExcel);
-    if (els.btnReload) els.btnReload.addEventListener('click', () => {
-      // v2.0：重新加载整个插件（改动代码后一键生效）
-      chrome.runtime.reload();
-    });
+    if (els.btnShortcuts) els.btnShortcuts.addEventListener('click', () => { openShortcutsDlg(); });
     bindSettings();
     bindModeMenu();
     bindCollapse();
@@ -2281,6 +2292,25 @@ const MPP = (() => {
     });
     if (els.histList) {
       els.histList.addEventListener('click', e => {
+        // 组头：复选框 = 全选本组；其余区域 = 折叠 / 展开
+        const gh = e.target.closest('.hist-ghead');
+        if (gh) {
+          const grpEl = gh.closest('.hist-group');
+          if (!grpEl) return;
+          const gname = grpEl.dataset.group || '';
+          if (e.target.closest('.hist-gchk')) {
+            const keys = [...grpEl.querySelectorAll('.hist-item')].map(r => r.dataset.key);
+            const allSel = keys.length > 0 && keys.every(k => histSel.has(k));
+            keys.forEach(k => { if (allSel) histSel.delete(k); else histSel.add(k); });
+            renderHistory();
+            saveHistSel();
+            return;
+          }
+          if (histCollapsed.has(gname)) histCollapsed.delete(gname); else histCollapsed.add(gname);
+          saveHistCollapsed();
+          grpEl.classList.toggle('collapsed', histCollapsed.has(gname));
+          return;
+        }
         const item = e.target.closest('.hist-item');
         if (!item) return;
         const key = item.dataset.key;
@@ -2291,7 +2321,8 @@ const MPP = (() => {
           item.classList.toggle('sel', histSel.has(key));
           const chk = item.querySelector('.chk');
           if (chk) chk.checked = histSel.has(key);
-      updateHistFoot();
+          syncHistGroupChecks();
+          updateHistFoot();
           saveHistSel();
           return;
         }
@@ -2572,7 +2603,7 @@ const MPP = (() => {
             '<div class="qc-paste">' +
               '<button type="button" class="qc-paste-toggle">粘贴文本导入</button>' +
               '<div class="qc-paste-box" hidden>' +
-                '<textarea class="qc-paste-area" spellcheck="false" placeholder="每行一条：备注 + 时间码，例如&#10;片头：000000&#10;妙可蓝多解字空1: 00003006"></textarea>' +
+                '<textarea class="qc-paste-area" spellcheck="false" placeholder="每行一条：备注 + 时间码，例如&#10;片头：000000&#10;示例备注1: 00003006"></textarea>' +
               '</div>' +
             '</div>' +
             '</div>' +
@@ -3289,7 +3320,7 @@ const MPP = (() => {
 
   // ─── 备注自动匹配（双向，应用前弹窗确认）───
   //   片段 ← 区间内标记的备注；标记 ← 覆盖它的片段备注；合并用 & 符号
-  // 备注分段：只按带空格的 ' & ' / ' / ' 拆（紧凑合并后的「解字空A&B」算一个整体，二次匹配时不会拆坏）
+  // 备注分段：只按带空格的 ' & ' / ' / ' 拆（紧凑合并后的「备注A&B」算一个整体，二次匹配时不会拆坏）
   function splitNoteParts(str) {
     return String(str || '').split(/\s+&\s+|\s+\/\s+/).map(x => x.trim()).filter(Boolean);
   }
@@ -3303,7 +3334,7 @@ const MPP = (() => {
     while (i < a.length && i < b.length && a[a.length - 1 - i] === b[b.length - 1 - i]) i++;
     return a.slice(a.length - i);
   }
-  // 合并重复内容：「解字空A」「解字空B」→「解字空A&B」；公共后缀同理（A解字空 / B解字空 → A&B解字空）
+  // 合并重复内容：「备注A」「备注B」→「备注A&B」；公共后缀同理（A备注 / B备注 → A&B备注）
   function compactNoteParts(parts) {
     const list = parts.slice();
     let guard = 0;
@@ -3495,7 +3526,7 @@ const MPP = (() => {
           if (Number(it.savedAt || 0) > tGone) { delete gone[it.key]; goneChanged = true; }
           else return;   // 旧记录：当作已删除
         }
-        map[it.key] = { title: it.title || '', url: it.url || '', marks: it.marks, inOut: it.inOut,
+        map[it.key] = { title: it.title || '', group: it.group || '', url: it.url || '', marks: it.marks, inOut: it.inOut,
           savedAt: Number(it.savedAt) || 0, createdAt: Number(it.createdAt) || Number(it.savedAt) || 0 };
         pageTimes[it.key] = {
           times: new Set(Array.isArray(it.times) ? it.times : []),
@@ -3531,6 +3562,7 @@ const MPP = (() => {
           });
           map[k] = {
             title: map[k].title || e.title || '',
+            group: map[k].group || e.group || '',
             url: map[k].url || e.url || '',
             marks: (map[k].marks || 0) + extraMk,
             inOut: (map[k].inOut || 0) + extraIo,
@@ -3542,6 +3574,7 @@ const MPP = (() => {
         if (map[k]) {
           map[k] = {
             title: map[k].title || e.title || '',
+            group: map[k].group || e.group || '',
             url: map[k].url || e.url || '',
             marks: (map[k].marks || 0) + mk,
             inOut: (map[k].inOut || 0) + io,
@@ -3549,12 +3582,13 @@ const MPP = (() => {
             createdAt: map[k].createdAt || 0
           };
         } else {
-          map[k] = { title: e.title || '', url: e.url || '', marks: mk, inOut: io };
+          map[k] = { title: e.title || '', group: e.group || '', url: e.url || '', marks: mk, inOut: io };
         }
       });
       histItems = Object.keys(map).map(k => ({
         key: k,
         title: map[k].title || '',
+        group: String(map[k].group || '').trim() || histGroupFromTitle(map[k].title || ''),
         url: map[k].url || '',
         marks: map[k].marks || 0,
         inOut: map[k].inOut || 0,
@@ -3606,6 +3640,27 @@ const MPP = (() => {
     }
   }
 
+  // 从标题推测所属节目（旧记录没有 group 时用）：去掉期数、分集衍生词与冒号后的看点描述
+  const HIST_DERIV_RE = '(?:超前企划|加更版|加更|正片加码|纯享版|舞台纯享版|训练室全纪录|训练室|先导片|花絮|会员版|精彩看点|预告|抢先看|彩蛋|番外|特别篇|直拍|未播|精编版|复盘|备战篇)';
+  function histGroupFromTitle(title) {
+    let s = String(title || '').replace(/\s+/g, ' ').trim();
+    const orig = s;
+    if (!s) return '';
+    s = s.replace(/\s*[-_|–—]?\s*(?:芒果TV|芒果tv|MangoTV|mgtv|百度网盘)[^]*$/i, '').trim();
+    const ci = s.search(/[:：]/);
+    if (ci > 0) s = s.slice(0, ci).trim();
+    for (let guard = 0; guard < 10; guard++) {
+      const before = s;
+      s = s.replace(new RegExp('\\s*' + HIST_DERIV_RE + '\\s*$'), '').trim();
+      s = s.replace(/\s*第\s*(?:\d+|[零一二两三四五六七八九十百]+)\s*[期集话回]\s*(?:[（(]?\s*(?:上|下|中|加更|PLUS|plus)\s*[）)]?)?\s*$/gi, '').trim();
+      s = s.replace(/\s*[（(]\s*(?:上|下|中)\s*[）)]\s*$/g, '').trim();
+      s = s.replace(/\s*EP\.?\s*\d+\s*$/i, '').trim();
+      s = s.replace(/[\s\-–—|·:：]+$/g, '').trim();
+      if (s === before) break;
+    }
+    return s || orig;
+  }
+
   // 历史底部条：已选数量 + 删除 / 批量导出的可用性 + 全选文字
   function updateHistFoot() {
     const n2 = histSel.size;
@@ -3620,6 +3675,27 @@ const MPP = (() => {
     }
   }
 
+  // 历史：按节目分组（组可全选 / 折叠 / 展开，折叠状态记在本机）
+  let histCollapsed = new Set();
+  try {
+    const _hc = JSON.parse(localStorage.getItem('mpp_hist_collapsed') || '[]');
+    if (Array.isArray(_hc)) histCollapsed = new Set(_hc.map(String));
+  } catch (e) { }
+  function saveHistCollapsed() {
+    try { localStorage.setItem('mpp_hist_collapsed', JSON.stringify([...histCollapsed])); } catch (e) { }
+  }
+  function syncHistGroupChecks() {
+    const list = els.histList;
+    if (!list) return;
+    list.querySelectorAll('.hist-group').forEach(g => {
+      const items = [...g.querySelectorAll('.hist-item')];
+      const cnt = items.filter(r => histSel.has(r.dataset.key)).length;
+      const cb = g.querySelector('.hist-gchk');
+      if (!cb) return;
+      cb.checked = items.length > 0 && cnt === items.length;
+      cb.indeterminate = cnt > 0 && cnt < items.length;
+    });
+  }
   function renderHistory() {
     const list = els.histList;
     if (!list) return;
@@ -3629,18 +3705,50 @@ const MPP = (() => {
       list.innerHTML = '<div class="hist-empty">暂无历史记录</div>';
       return;
     }
+    // 按节目分组（沿用当前排序里的首次出现顺序）
+    const groups = [];
+    const gmap = new Map();
     histItems.forEach(it => {
-      const row = document.createElement('div');
-      row.className = 'hist-item' + (histSel.has(it.key) ? ' sel' : '');
-      row.dataset.key = it.key;
-      row.dataset.url = it.url || '';
-      const titleTxt = it.title || it.key;
-      row.innerHTML =
-        '<input type="checkbox" class="chk"' + (histSel.has(it.key) ? ' checked' : '') + '>' +
-        '<span class="hist-t" title="' + esc(titleTxt) + '">' + esc(titleTxt) + '</span>' +
-        '<span class="hist-meta">' + it.marks + '标记·' + it.inOut + '片段</span>';
-      list.appendChild(row);
+      const g = it.group || histGroupFromTitle(it.title || '') || it.title || it.key;
+      let arr = gmap.get(g);
+      if (!arr) { arr = { name: g, items: [] }; gmap.set(g, arr); groups.push(arr); }
+      arr.items.push(it);
     });
+    groups.forEach(gr => {
+      const wrap = document.createElement('div');
+      wrap.className = 'hist-group' + (histCollapsed.has(gr.name) ? ' collapsed' : '');
+      wrap.dataset.group = gr.name;
+      const head = document.createElement('div');
+      head.className = 'hist-ghead';
+      head.innerHTML = '<span class="hist-gchev" aria-hidden="true">▾</span>' +
+        '<input type="checkbox" class="chk hist-gchk" title="全选 / 取消本组">' +
+        '<span class="hist-gname" title="' + esc(gr.name) + '">' + esc(gr.name) + '</span>' +
+        '<span class="hist-gcount" title="本组视频数">' + gr.items.length + '</span>';
+      wrap.appendChild(head);
+      const body = document.createElement('div');
+      body.className = 'hist-gbody';
+      gr.items.forEach(it => {
+        const row = document.createElement('div');
+        row.className = 'hist-item' + (histSel.has(it.key) ? ' sel' : '');
+        row.dataset.key = it.key;
+        row.dataset.url = it.url || '';
+        const titleTxt = it.title || it.key;
+        // 组内行：标题以组名开头时只显示分集部分，避免每行重复节目名
+        let disp = titleTxt;
+        if (titleTxt.indexOf(gr.name) === 0) {
+          const sub = titleTxt.slice(gr.name.length).replace(/^[\s\-–—|·:：]+/, '').trim();
+          if (sub) disp = sub;
+        }
+        row.innerHTML =
+          '<input type="checkbox" class="chk"' + (histSel.has(it.key) ? ' checked' : '') + '>' +
+          '<span class="hist-t" title="' + esc(titleTxt) + '">' + esc(disp) + '</span>' +
+          '<span class="hist-meta">' + it.marks + '标记·' + it.inOut + '片段</span>';
+        body.appendChild(row);
+      });
+      wrap.appendChild(body);
+      list.appendChild(wrap);
+    });
+    syncHistGroupChecks();
   }
 
   // ─── 标题编辑：点击面板下方标题就地改名，同步历史记录（仅有效打点页面可编辑）──
@@ -3697,6 +3805,175 @@ const MPP = (() => {
   function applyTheme(theme) {
     document.documentElement.dataset.theme = theme === 'light' ? 'light' : 'dark';
     try { syncThemeDot(theme === 'light' ? 'light' : 'dark'); } catch (e) { }
+  }
+
+  // ─── 修改快捷键弹窗 ───────────────────────────
+  const SC_PAIR_DEFS = [
+    ['', '不设置'],
+    ['lr', '← / →'], ['ud', '↑ / ↓'], ['pg', 'PageUp / PageDown'],
+    ['comma', ', / .'], ['bracket', '【 / 】'], ['sign', '+ / -'], ['jl', 'J / L']
+  ];
+  const SC_ACTION_DEFS = [
+    ['annotateShot', '标注截图'], ['screenshot', '截图'], ['record', '录制'],
+    ['webFs', '网页全屏'], ['lut', '应用LUT'], ['openLog', '打开日志记录']
+  ];
+  const SC_DEFAULTS = {
+    stepFrame: 'comma', stepSecond: 'pg', speed: 'jl',
+    annotateShot: ['Shift+S'], screenshot: ['S'], record: ['R'], webFs: ['P'], lut: ['Q'], openLog: []
+  };
+  const SC_RESERVED = ['Z', 'Ctrl+Z', 'K', 'Space', 'I', 'O', 'M', 'C', 'Escape', 'Shift+I', 'Shift+O', 'Shift+M'];
+  function scNormalize(raw) {
+    raw = (raw && typeof raw === 'object') ? raw : {};
+    const cfg = {};
+    Object.keys(SC_DEFAULTS).forEach(k => { cfg[k] = Array.isArray(SC_DEFAULTS[k]) ? SC_DEFAULTS[k].slice() : SC_DEFAULTS[k]; });
+    ['stepFrame', 'stepSecond', 'speed'].forEach(k => { if (typeof raw[k] === 'string' && (raw[k] === '' || SC_PAIR_DEFS.some(([id]) => id === raw[k]))) cfg[k] = raw[k]; });
+    SC_ACTION_DEFS.forEach(([k]) => { if (Array.isArray(raw[k])) cfg[k] = raw[k].filter(x => typeof x === 'string' && x).slice(0, 2); });
+    return cfg;
+  }
+  // 按键 → 规范化的组合键文本（与页面端同一套规则）
+  function scComboFromEvent(e) {
+    const code = e.code || '';
+    let key = '';
+    if (code === 'Equal') key = e.shiftKey ? '+' : '=';
+    else if (code === 'Comma') key = ',';
+    else if (code === 'Period') key = '.';
+    else if (code === 'BracketLeft') key = '【';
+    else if (code === 'BracketRight') key = '】';
+    else if (code === 'Minus') key = '-';
+    else if (code === 'NumpadAdd') key = '+';
+    else if (code === 'NumpadSubtract') key = '-';
+    else if (code === 'Space') key = 'Space';
+    else if (/^Key[A-Z]$/.test(code)) key = code.slice(3);
+    else if (/^Digit[0-9]$/.test(code)) key = code.slice(5);
+    else if (/^Numpad[0-9]$/.test(code)) key = code.slice(6);
+    else {
+      key = e.key;
+      if (key === ' ') key = 'Space';
+      else if (key && key.length === 1) key = key.toUpperCase();
+    }
+    const mods = [];
+    if (e.ctrlKey) mods.push('Ctrl');
+    if (e.altKey) mods.push('Alt');
+    if (e.metaKey) mods.push('Meta');
+    if (e.shiftKey && key !== '+') mods.push('Shift');
+    return (mods.length ? mods.join('+') + '+' : '') + key;
+  }
+  function scPretty(combo) {
+    return String(combo || '').split('+').map(x => x === 'Space' ? '空格' : x).join(' + ');
+  }
+  function openShortcutsDlg() {
+    const old = document.querySelector('.sc-mask');
+    if (old) old.remove();
+    getSettings().then(settings => {
+      const clone = o => { const r = {}; Object.keys(o).forEach(k => { r[k] = Array.isArray(o[k]) ? o[k].slice() : o[k]; }); return r; };
+      const dd = clone(scNormalize(settings && settings.shortcuts));
+      let listening = null;
+      const mask = document.createElement('div');
+      mask.className = 'mpp-mask sc-mask';
+      const pairRows = [['stepFrame', '逐帧：后退 / 前进'], ['stepSecond', '逐秒：后退 / 前进'], ['speed', '减速 / 加速']];
+      const pairsHtml = pairRows.map(([id, label]) =>
+        '<div class="sc-pair"><span class="sc-label">' + label + '</span>' +
+        '<select data-k="' + id + '">' + SC_PAIR_DEFS.map(([v, t]) => '<option value="' + v + '">' + t + '</option>').join('') + '</select></div>').join('');
+      const actsHtml = SC_ACTION_DEFS.map(([id, label]) =>
+        '<div class="sc-row"><span class="sc-label">' + label + '</span><span class="sc-keys">' +
+        [0, 1].map(i => '<button type="button" class="sc-key" data-act="' + id + '" data-slot="' + i + '" title="点击后按新按键（Backspace/Delete 清除，Esc 取消）"></button>').join('') +
+        '</span></div>').join('');
+      mask.innerHTML =
+        '<div class="mpp-modal sc-modal" role="dialog" aria-modal="true" aria-label="修改快捷键">' +
+        '<div class="mpp-modal-title">修改快捷键</div>' +
+        '<div class="sc-sect">逐帧 · 逐秒 · 速度（成对选择）</div>' + pairsHtml +
+        '<div class="sc-sect">其他功能（每个最多 2 个按键）</div>' + actsHtml +
+        '<div class="sc-hint">点按键框后按下想用的键（可含 Shift / Ctrl 等组合）。与网页自带快捷键冲突时会覆盖网页快捷键；方向键默认不绑定功能，可在上面的成对选项里选择。按键框里按 Backspace / Delete 清除，Esc 取消录入。</div>' +
+        '<div class="sc-err" hidden></div>' +
+        '<div class="mpp-modal-actions sc-actions">' +
+        '<button type="button" class="sk-reset">恢复默认</button><span class="grow"></span>' +
+        '<button type="button" class="sc-cancel">取消</button>' +
+        '<button type="button" class="mpp-ok sc-save">保存</button></div></div>';
+      document.body.appendChild(mask);
+      const errEl = mask.querySelector('.sc-err');
+      const showErr = msg => { errEl.hidden = !msg; errEl.textContent = msg || ''; };
+      const paint = () => {
+        mask.querySelectorAll('select[data-k]').forEach(sel => { sel.value = dd[sel.dataset.k] || ''; });
+        mask.querySelectorAll('.sc-key').forEach(b => {
+          const act = b.dataset.act, slot = Number(b.dataset.slot);
+          const val = (Array.isArray(dd[act]) ? dd[act][slot] : '') || '';
+          const isListen = !!(listening && listening.act === act && listening.slot === slot);
+          b.textContent = isListen ? '请按键…' : (val ? scPretty(val) : '未设置');
+          b.classList.toggle('on', !!val && !isListen);
+          b.classList.toggle('empty', !val && !isListen);
+          b.classList.toggle('listening', isListen);
+        });
+      };
+      const close = () => { try { document.removeEventListener('keydown', onKey, true); } catch (e) { } try { mask.remove(); } catch (e) { } };
+      const collect = () => {
+        const out = { stepFrame: dd.stepFrame || '', stepSecond: dd.stepSecond || '', speed: dd.speed || '' };
+        SC_ACTION_DEFS.forEach(([id]) => { out[id] = (Array.isArray(dd[id]) ? dd[id] : []).filter(Boolean).slice(0, 2); });
+        return out;
+      };
+      const onKey = e => {
+        if (listening) {
+          e.preventDefault(); e.stopPropagation();
+          try { e.stopImmediatePropagation(); } catch (er) { }
+          if (e.key === 'Escape') { listening = null; paint(); return; }
+          if (e.key === 'Backspace' || e.key === 'Delete') {
+            dd[listening.act][listening.slot] = '';
+            listening = null; paint(); return;
+          }
+          if (['Shift', 'Control', 'Alt', 'Meta'].indexOf(e.key) >= 0) return;
+          const combo = scComboFromEvent(e);
+          if (!combo || combo.length > 32) return;
+          if (!Array.isArray(dd[listening.act])) dd[listening.act] = [];
+          while (dd[listening.act].length < 2) dd[listening.act].push('');
+          // 同一个功能的两个槽不允许相同
+          dd[listening.act][listening.slot] = combo;
+          listening = null; paint(); return;
+        }
+        if (e.key === 'Escape') { e.preventDefault(); close(); }
+      };
+      document.addEventListener('keydown', onKey, true);
+      paint();
+      mask.addEventListener('click', e => {
+        if (e.target === mask) { close(); return; }
+        const kb = e.target.closest('.sc-key');
+        if (kb) { listening = { act: kb.dataset.act, slot: Number(kb.dataset.slot) }; showErr(''); paint(); return; }
+        if (e.target.closest('.sc-cancel')) { close(); return; }
+        if (e.target.closest('.sk-reset')) {
+          const def = clone(SC_DEFAULTS);
+          Object.keys(def).forEach(k => { dd[k] = def[k]; });
+          listening = null; showErr(''); paint(); return;
+        }
+        if (e.target.closest('.sc-save')) {
+          const out = collect();
+          const errs = [];
+          const dupPair = (a, b) => !!(a && a === b);
+          if (dupPair(out.stepFrame, out.stepSecond) || dupPair(out.stepFrame, out.speed) || dupPair(out.stepSecond, out.speed)) errs.push('成对的按键选项不能重复');
+          const who = {};
+          const pairKeys = { lr: ['ArrowLeft', 'ArrowRight'], ud: ['ArrowUp', 'ArrowDown'], pg: ['PageUp', 'PageDown'], comma: [',', '.'], bracket: ['【', '】'], sign: ['+', '-'], jl: ['J', 'L'] };
+          const addKey = (key, label) => { if (!key) return; if (who[key]) errs.push('快捷键冲突：「' + scPretty(key) + '」同时用于「' + who[key] + '」和「' + label + '」'); else who[key] = label; };
+          [['stepFrame', '逐帧'], ['stepSecond', '逐秒'], ['speed', '速度']].forEach(([k, label]) => {
+            const pk = pairKeys[out[k]];
+            if (pk) pk.forEach(x => addKey(x, label));
+          });
+          SC_ACTION_DEFS.forEach(([id, label]) => { (out[id] || []).forEach(k => addKey(k, label)); });
+          SC_RESERVED.forEach(k => { if (who[k]) errs.push('「' + scPretty(k) + '」是固定的快捷键，不能用于「' + who[k] + '」'); });
+          if (errs.length) { showErr([...new Set(errs)].join('；')); return; }
+          chrome.runtime.sendMessage({ type: 'saveSettings', patch: { shortcuts: out } }).then(() => chrome.runtime.sendMessage({ type: 'pushSettings' })).catch(() => { });
+          close();
+          panelToast('快捷键已保存');
+          return;
+        }
+      });
+      mask.addEventListener('change', e => {
+        const sel = e.target.closest('select[data-k]');
+        if (!sel) return;
+        const k = sel.dataset.k, v = sel.value;
+        const prev = dd[k];
+        dd[k] = v;
+        if (v) ['stepFrame', 'stepSecond', 'speed'].forEach(o => { if (o !== k && dd[o] === v) dd[o] = prev || ''; });
+        showErr(''); paint();
+      });
+      try { const first = mask.querySelector('.sc-key.on, .sc-key'); if (first) first.focus({ preventScroll: true }); } catch (e) { }
+    }).catch(() => { panelToast('读取设置失败'); });
   }
 
   function bindSettings() {
@@ -3807,5 +4084,5 @@ const MPP = (() => {
   }
 
   // _test：仅供开发自检脚本调用（Material/qc-dev/test-panel-ui.js），扩展运行时不使用
-  return { init, load, setTab, _test: { qcDialog, openQcImport, buildQcCands, chooseTcForm, analyzeTcInput, firstSixDigit, exportHistory, mergeNotes, markColors, markColorNames } };
+  return { init, load, setTab, _test: { qcDialog, openQcImport, buildQcCands, chooseTcForm, analyzeTcInput, firstSixDigit, exportHistory, mergeNotes, markColors, markColorNames, openShortcutsDlg, scNormalize, scComboFromEvent, histGroupFromTitle } };
 })();
