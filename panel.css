@@ -380,7 +380,7 @@ header:has(#settings-menu:not([hidden])) #btn-settings svg{transform:rotate(45de
 .tab:not(:disabled):active{transform:none}
 .tab > .cnt,.sec-head .cnt{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:18px;padding:0 6px;border-radius:var(--pill);background:var(--card-brd);color:var(--muted);font-size:10.5px;font-weight:600;font-variant-numeric:tabular-nums;line-height:1;flex-shrink:0;transition:background .2s,color .2s}
 .tab.active > .cnt{background:var(--orange);color:#fff}
-.tsep{color:var(--orange);opacity:.8;font-weight:400}
+.tsep{color:var(--orange);opacity:1;font-weight:800;display:inline-block;transform:scaleX(1.35)}
 
 /* ─── 面板布局 ─────────────────────────────── */
 .pg-popup #wrap{flex:1;min-height:0;display:flex;flex-direction:column;padding:0 14px 10px}
@@ -687,3 +687,9 @@ footer button.icon-btn,#btn-all,#btn-clear,#btn-search{width:34px;padding:0;disp
 .qc-stage[data-stage="1"].paste-open .qc-paste{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;margin-top:0}
 .qc-stage[data-stage="1"].paste-open .qc-paste-box{flex:1 1 auto;min-height:0;margin-top:8px}
 .qc-stage[data-stage="1"].paste-open .qc-paste-area{flex:1 1 auto;height:auto;min-height:80px;resize:none}
+
+/* 快捷键：每项一个组合键槽（更宽的键盘帽） */
+.sc-key{min-width:102px;max-width:136px}
+
+/* 历史记录：数量标签固定宽度，让每行的文件夹图标右对齐 */
+.hist-gbody .hist-meta{display:inline-flex;align-items:center;justify-content:center;flex:0 0 86px;width:86px;max-width:86px;padding:2px 4px;box-sizing:border-box}

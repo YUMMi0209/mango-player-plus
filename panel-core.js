@@ -840,7 +840,7 @@ const MPP = (() => {
     els.histSortDir = $('#hist-sort-dir');
     els.histSelInfo = $('#hist-sel');
     els.togRecHigh = $('#tog-rec-high');
-    if (isWindowMode()) document.title = '芒着拉片 | MG Player+ beta';
+    if (isWindowMode()) document.title = '芒着拉片 | MG Player+';
     bindList(els.mkList);
     if (els.ioList !== els.mkList) bindList(els.ioList);
     els.btnAll.addEventListener('click', toggleAll);
@@ -853,6 +853,11 @@ const MPP = (() => {
     bindCollapse();
     bindSelectAll();
     bindHistory();
+    try {
+      chrome.storage.session.get('mpp_hist_group_undo').then(r => {
+        if (r && Array.isArray(r.mpp_hist_group_undo)) histGroupUndoStack = r.mpp_hist_group_undo.slice(-30);
+      }).catch(() => { });
+    } catch (e) { }
     if (els.histSort) {
       els.histSort.value = histSortMode();
       histSortDirSet(histSortDir());
@@ -957,7 +962,12 @@ const MPP = (() => {
         e.preventDefault();
         return;
       }
-      if (isTextEntry(e.target) || open.length) return;
+      if (isTextEntry(e.target)) return;
+      // 历史菜单打开时：Z / Ctrl+Z 优先撤销上一步手动分组
+      if (els.historyMenu && !els.historyMenu.hidden && String(e.key || '').toLowerCase() === 'z' && !e.altKey && !e.shiftKey) {
+        if (histGroupUndoStack.length) { e.preventDefault(); undoHistGroup(); return; }
+      }
+      if (open.length) return;
       if (!pageValid || (els.wrap && els.wrap.hidden)) return;
       const mod = e.ctrlKey || e.metaKey;
       const k = String(e.key || '').toLowerCase();
@@ -2291,7 +2301,7 @@ const MPP = (() => {
     document.addEventListener('click', e => {
       if (els.historyMenu.hidden) return;
       // 弹窗（手动分组 / 重命名 / 确认框等）里的点击不关闭历史菜单（e.target 可能已随弹窗移除，closest 仍能找到）
-      try { if (e.target && e.target.closest && e.target.closest('.mpp-mask')) return; } catch (err) { }
+      try { if (e.target && e.target.closest && (e.target.closest('.mpp-mask') || e.target.closest('#mpp-toast'))) return; } catch (err) { }
       if (!e.target.closest('#history-menu') && !e.target.closest('#btn-history')) els.historyMenu.hidden = true;
     });
     if (els.histList) {
@@ -2412,15 +2422,14 @@ const MPP = (() => {
       const initial = grps.size === 1 ? [...grps][0] : '';
       const name = await histGroupPrompt('批量分组', '把已选的 ' + keys.length + ' 条记录移动到同一个分组；也可以输入一个新分组名。', initial, '恢复自动分组');
       if (name == null) return;
-      keys.forEach(k => {
-        const it = histItems.find(x => x.key === k);
-        if (name === '') { delete histGroupMap[k]; if (it) it.group = histGroupFromTitle(it.title || '') || it.title || k; }
-        else { histGroupMap[k] = name; if (it) it.group = name; }
-      });
+      pushHistGroupUndo();
+      keys.forEach(k => { if (name === '') delete histGroupMap[k]; else histGroupMap[k] = name; });
+      applyHistGroups();
       saveHistGroupMap();
-      renderHistory();
+      histSel = new Set();   // 批量分组完成后自动取消选择
       saveHistSel();
-      panelToast(name === '' ? ('已恢复自动分组（' + keys.length + ' 条）') : ('已把 ' + keys.length + ' 条记录移动到「' + name + '」'));
+      renderHistory();
+      panelToast(name === '' ? ('已恢复自动分组（' + keys.length + ' 条）') : ('已把 ' + keys.length + ' 条记录移动到「' + name + '」'), { action: { label: '撤销', fn: () => undoHistGroup() } });
     });
     if (els.histExport) els.histExport.addEventListener('click', () => {
       exportHistory().catch(e => panelToast('导出失败：' + ((e && e.message) || e)));
@@ -3450,7 +3459,7 @@ const MPP = (() => {
       m.innerHTML =
         '<div class="mpp-modal wide match-modal">' +
           '<div class="mpp-modal-title">匹配备注</div>' +
-          '<div class="mpp-modal-msg">按勾选的记录匹配到 ' + list.length + ' 条备注（可用 & 合并）；可修改「匹配后」内容，并勾选要生效的记录：</div>' +
+          
           '<div class="match-list">' + list.map((x, k) =>
             '<div class="match-row" data-k="' + k + '">' +
               '<label class="match-chk"><input type="checkbox" class="mchk" checked></label>' +
@@ -3618,7 +3627,8 @@ const MPP = (() => {
       histItems = Object.keys(map).map(k => ({
         key: k,
         title: map[k].title || '',
-        group: String(histGroupMap[k] || map[k].group || '').trim() || histGroupFromTitle(map[k].title || ''),
+        autoGroup: String(map[k].group || '').trim() || histGroupFromTitle(map[k].title || ''),
+        group: histGroupMap[k] || String(map[k].group || '').trim() || histGroupFromTitle(map[k].title || ''),
         url: map[k].url || '',
         marks: map[k].marks || 0,
         inOut: map[k].inOut || 0,
@@ -3714,9 +3724,39 @@ const MPP = (() => {
   }
 
   function histGroupOfItem(it) {
-    return histGroupMap[it.key] || it.group || histGroupFromTitle(it.title || '') || it.title || it.key;
+    if (!it) return '';
+    return histGroupMap[it.key] || it.autoGroup || it.group || histGroupFromTitle(it.title || '') || it.title || it.key;
+  }
+  function applyHistGroups() {
+    histItems.forEach(it => { it.group = histGroupMap[it.key] || it.autoGroup || histGroupFromTitle(it.title || '') || it.title || it.key; });
   }
   function saveHistGroupMap() { chrome.storage.local.set({ mpp_hist_group_map: histGroupMap }).catch(() => { }); }
+  // 手动分组撤销：与删除记录一致（Ctrl+Z / Z 快捷键 + Toast 撤销按钮）
+  let histGroupUndoStack = [];
+  function saveHistGroupUndo() {
+    try { chrome.storage.session.set({ mpp_hist_group_undo: histGroupUndoStack.slice(-30) }).catch(() => { }); } catch (e) { }
+  }
+  function pushHistGroupUndo() {
+    histGroupUndoStack.push({ map: JSON.parse(JSON.stringify(histGroupMap)), sel: [...histSel] });
+    if (histGroupUndoStack.length > 30) histGroupUndoStack.shift();
+    saveHistGroupUndo();
+  }
+  function undoHistGroup() {
+    const prev = histGroupUndoStack.pop();
+    if (!prev) return false;
+    saveHistGroupUndo();
+    const valid = new Set(histItems.map(it => it.key));
+    const nm = {};
+    Object.keys(prev.map || {}).forEach(k => { if (valid.has(k)) nm[k] = prev.map[k]; });
+    histGroupMap = nm;
+    applyHistGroups();
+    chrome.storage.local.set({ mpp_hist_group_map: histGroupMap }).catch(() => { });
+    histSel = new Set((prev.sel || []).filter(k => valid.has(k)));
+    saveHistSel();
+    renderHistory();
+    panelToast('已撤销分组');
+    return true;
+  }
   // 分组名输入弹窗（移动 / 重命名共用）；resolve(分组名) / resolve('') = 恢复自动 / resolve(null) = 取消
   function histGroupPrompt(title, message, initial, autoLabel) {
     return new Promise(resolve => {
@@ -3773,26 +3813,31 @@ const MPP = (() => {
     if (!it) return;
     const cur = histGroupOfItem(it);
     const name = await histGroupPrompt('移动到分组', '把「' + (it.title || it.key) + '」放到指定分组；也可以输入一个新分组名。', cur, '恢复自动分组');
-    if (name == null) return;
-    if (name === '') { delete histGroupMap[key]; it.group = histGroupFromTitle(it.title || '') || it.title || key; }
-    else { histGroupMap[key] = name; it.group = name; }
+    if (name == null || name === cur) return;
+    pushHistGroupUndo();
+    if (name === '') delete histGroupMap[key];
+    else histGroupMap[key] = name;
+    applyHistGroups();
     saveHistGroupMap();
     renderHistory();
     saveHistSel();
-    if (name !== cur) panelToast(name === '' ? '已恢复自动分组' : '已移动到「' + name + '」');
+    panelToast(name === '' ? '已恢复自动分组' : '已移动到「' + name + '」', { action: { label: '撤销', fn: () => undoHistGroup() } });
   }
   async function histRenameGroup(oldName) {
     if (!oldName) return;
     const name = await histGroupPrompt('重命名本组', '「' + oldName + '」组里的全部视频将一起改名为新分组名。', oldName, null);
     if (name == null || name === oldName) return;
+    pushHistGroupUndo();
     let cnt = 0;
     histItems.forEach(it => {
-      if (histGroupOfItem(it) === oldName) { histGroupMap[it.key] = name; it.group = name; cnt++; }
+      if (histGroupOfItem(it) === oldName) { histGroupMap[it.key] = name; cnt++; }
     });
+    if (!cnt) { histGroupUndoStack.pop(); return; }
+    applyHistGroups();
     saveHistGroupMap();
     renderHistory();
     saveHistSel();
-    if (cnt) panelToast('已重命名分组');
+    panelToast('已重命名分组', { action: { label: '撤销', fn: () => undoHistGroup() } });
   }
 
   // 历史：按节目分组（组可全选 / 折叠 / 展开，折叠状态记在本机）
@@ -3949,7 +3994,7 @@ const MPP = (() => {
     const cfg = {};
     Object.keys(SC_DEFAULTS).forEach(k => { cfg[k] = Array.isArray(SC_DEFAULTS[k]) ? SC_DEFAULTS[k].slice() : SC_DEFAULTS[k]; });
     ['stepFrame', 'stepSecond', 'speed'].forEach(k => { if (typeof raw[k] === 'string' && (raw[k] === '' || SC_PAIR_DEFS.some(([id]) => id === raw[k]))) cfg[k] = raw[k]; });
-    SC_ACTION_DEFS.forEach(([k]) => { if (Array.isArray(raw[k])) cfg[k] = raw[k].filter(x => typeof x === 'string' && x).slice(0, 2); });
+    SC_ACTION_DEFS.forEach(([k]) => { if (Array.isArray(raw[k])) cfg[k] = raw[k].filter(x => typeof x === 'string' && x && x.split('+').length <= 2).slice(0, 1); });
     return cfg;
   }
   // 按键 → 规范化的组合键文本（与页面端同一套规则）
@@ -3998,17 +4043,15 @@ const MPP = (() => {
         '<span class="sc-sel"><select data-k="' + id + '">' + SC_PAIR_DEFS.map(([v, t]) => '<option value="' + v + '">' + t + '</option>').join('') + '</select></span></div>').join('');
       const actsHtml = SC_ACTION_DEFS.map(([id, label, desc]) =>
         '<div class="sc-row"><span class="sc-label">' + label + (desc ? '<small>' + desc + '</small>' : '') + '</span><span class="sc-keys">' +
-        [0, 1].map(i => '<button type="button" class="sc-key" data-act="' + id + '" data-slot="' + i + '" title="点击后按新按键（Backspace/Delete 清除，Esc 取消）"></button>').join('') +
+        '<button type="button" class="sc-key" data-act="' + id + '" data-slot="0" title="点击修改组合键"></button>' +
         '</span></div>').join('');
       mask.innerHTML =
         '<div class="mpp-modal sc-modal" role="dialog" aria-modal="true" aria-label="快捷键">' +
         '<div class="sc-head"><div class="sc-heading">快捷键</div><button type="button" class="sc-close" aria-label="关闭" title="关闭">×</button></div>' +
-        '<div class="sc-sub">自定义键盘操作 · 与网页快捷键冲突时覆盖网页 · 方向键默认不绑定</div>' +
         '<div class="sc-body">' +
           '<div class="sc-card"><div class="sc-card-title">步进与速度<span>成对选择</span></div>' + pairsHtml + '</div>' +
-          '<div class="sc-card"><div class="sc-card-title">功能快捷键<span>每项最多 2 个按键</span></div>' + actsHtml + '</div>' +
+          '<div class="sc-card"><div class="sc-card-title">功能快捷键<span>每项 1 个组合键</span></div>' + actsHtml + '</div>' +
         '</div>' +
-        '<div class="sc-hint">点按键框后按下想用的键（可含 Shift / Ctrl 等组合）。按键框里按 Backspace / Delete 清除，Esc 取消录入。</div>' +
         '<div class="sc-err" hidden></div>' +
         '<div class="sc-foot">' +
         '<button type="button" class="sk-reset">恢复默认</button><span class="grow"></span>' +
@@ -4021,7 +4064,7 @@ const MPP = (() => {
         mask.querySelectorAll('select[data-k]').forEach(sel => { sel.value = dd[sel.dataset.k] || ''; });
         mask.querySelectorAll('.sc-key').forEach(b => {
           const act = b.dataset.act, slot = Number(b.dataset.slot);
-          const val = (Array.isArray(dd[act]) ? dd[act][slot] : '') || '';
+          const val = (Array.isArray(dd[act]) ? dd[act][0] : '') || '';
           const isListen = !!(listening && listening.act === act && listening.slot === slot);
           b.textContent = isListen ? '请按键…' : (val ? scPretty(val) : '未设置');
           b.classList.toggle('on', !!val && !isListen);
@@ -4032,7 +4075,7 @@ const MPP = (() => {
       const close = () => { try { document.removeEventListener('keydown', onKey, true); } catch (e) { } try { mask.remove(); } catch (e) { } };
       const collect = () => {
         const out = { stepFrame: dd.stepFrame || '', stepSecond: dd.stepSecond || '', speed: dd.speed || '' };
-        SC_ACTION_DEFS.forEach(([id]) => { out[id] = (Array.isArray(dd[id]) ? dd[id] : []).filter(Boolean).slice(0, 2); });
+        SC_ACTION_DEFS.forEach(([id]) => { out[id] = (Array.isArray(dd[id]) ? dd[id] : []).filter(Boolean).slice(0, 1); });
         return out;
       };
       const onKey = e => {
@@ -4041,17 +4084,16 @@ const MPP = (() => {
           try { e.stopImmediatePropagation(); } catch (er) { }
           if (e.key === 'Escape') { listening = null; paint(); return; }
           if (e.key === 'Backspace' || e.key === 'Delete') {
-            dd[listening.act][listening.slot] = '';
+            dd[listening.act] = [];
             listening = null; paint(); return;
           }
           if (['Shift', 'Control', 'Alt', 'Meta'].indexOf(e.key) >= 0) return;
           const combo = scComboFromEvent(e);
           if (!combo || combo.length > 32) return;
-          if (!Array.isArray(dd[listening.act])) dd[listening.act] = [];
-          while (dd[listening.act].length < 2) dd[listening.act].push('');
-          // 同一个功能的两个槽不允许相同
-          dd[listening.act][listening.slot] = combo;
-          listening = null; paint(); return;
+          // 每项只能设一个组合键，且最多两个键同时按（如 Shift+S、Ctrl+1）
+          if (combo.split('+').length > 2) { showErr('最多两个键同时按（例如 Shift+S、Ctrl+1）'); return; }
+          dd[listening.act] = [combo];
+          listening = null; showErr(''); paint(); return;
         }
         if (e.key === 'Escape') { e.preventDefault(); close(); }
       };

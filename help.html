@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>芒着拉片 | MG Player+ beta v5.2.0 使用教程</title>
+<title>芒着拉片 | MG Player+ v5.2.0 使用教程</title>
 <style>
 :root{
   --bg:#111214;--card:#1a1b1e;--line:#2c2d32;--row:#232428;--text:#f2f2f3;--muted:#a6a7ae;--faint:#6f7077;
@@ -263,7 +263,7 @@ footer{margin:56px 0 0;padding:20px 0 48px;border-top:1px solid var(--line);colo
   <h2>管理多个视频的记录</h2>
   <p class="scene">一周审了十几集，你想<b>回到之前的某一集</b>，或者<b>一次导出好几集</b>的日志。</p>
   <ul>
-    <li><b>历史记录</b>（面板右上角时钟图标）汇总所有打过点的视频，跨网站；<b>自动按节目分组</b>，组头可<b>全选</b>本组、点组名可<b>折叠 / 展开</b>（折叠状态会记住）；<b>手动分组</b>：点组头铅笔可重命名整组，点每行右侧的文件夹图标可把单条移到别组 / 新分组，或「恢复自动分组」；<b>批量分组</b>：勾选多条后点底部文件夹图标，一次把选中的记录移到同一分组 / 新分组；右上角可按添加时间、修改时间或名称排序，并切换升降序；点某一行打开该视频。</li>
+    <li><b>历史记录</b>（面板右上角时钟图标）汇总所有打过点的视频，跨网站；<b>自动按节目分组</b>，组头可<b>全选</b>本组、点组名可<b>折叠 / 展开</b>（折叠状态会记住）；<b>手动分组</b>：点组头铅笔可重命名整组，点每行右侧的文件夹图标可把单条移到别组 / 新分组，或「恢复自动分组」；<b>批量分组</b>：勾选多条后点底部文件夹图标，一次把选中的记录移到同一分组 / 新分组（完成后自动取消勾选）；分组可撤销（Toast「撤销」按钮，或历史菜单打开时按 <kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Z</kbd>）；右上角可按添加时间、修改时间或名称排序，并切换升降序；点某一行打开该视频。</li>
     <li><b>批量导出</b>：勾选多个视频点「批量导出」，每个视频一份日志表，打包成 zip；只选一个时直接给 <span class="mono">.xlsx</span>。</li>
     <li><b>删除</b>：勾选后点垃圾桶图标，重启浏览器也不会再出现。</li>
     <li><b>换集不会丢</b>：每条记录挂在对应分集下，面板自动切换显示当前分集的记录。百度网盘按链接里的媒体地址区分视频，不受改名影响。</li>
@@ -278,7 +278,7 @@ footer{margin:56px 0 0;padding:20px 0 48px;border-top:1px solid var(--line);colo
     <tr><td>时间码显示回避</td><td>鼠标悬停画面时时间码下移，避开站点顶部遮挡（芒果TV 默认开）。</td></tr>
     <tr><td>应用于当前网页</td><td>实验功能：在其他网站上启用打点与记录，需要授权。</td></tr>
     <tr><td>高级录制编码/HiP</td><td>实验功能：录制改用 H.264 High Profile，画质更好但对显卡驱动要求更高。</td></tr>
-    <tr><td>快捷键</td><td>点按钮打开弹窗：逐帧 / 逐秒 / 减速加速可成对换键（←→、↑↓、PageUp/PageDown、, .、【】、+ -、J L）；标注截图 / 截图 / 录制 / 网页全屏 / 应用LUT / 打开日志记录每项可设 1–2 个按键；方向键默认不绑定；与网页自带快捷键冲突时覆盖网页快捷键。</td></tr>
+    <tr><td>快捷键</td><td>点按钮打开弹窗：逐帧 / 逐秒 / 减速加速可成对换键（←→、↑↓、PageUp/PageDown、, .、【】、+ -、J L）；标注截图 / 截图 / 录制 / 网页全屏 / 应用LUT / 打开日志记录每项设 1 个组合键（最多两个键同时按，如 Shift+S）；方向键默认不绑定；与网页自带快捷键冲突时覆盖网页快捷键。</td></tr>
   </table>
   <div class="tip plain"><div>亮色 / 暗色：把鼠标移到面板标题旁的橙色点上，圆点会变成太阳（切亮色）或月亮（切暗色），点一下切换；<b>只有圆点可点</b>，「日志记录」标题不触发。撤销：<kbd>Ctrl</kbd>+<kbd>Z</kbd> 或 <kbd>Z</kbd> 撤销上一步（打点 / 备注 / 颜色 / 时间码 / 导入 / 删除 / 插件触发的跳转）。</div></div>
 </section>
@@ -287,7 +287,7 @@ footer{margin:56px 0 0;padding:20px 0 48px;border-top:1px solid var(--line);colo
 <section id="keys">
   <div class="sec-tag">速查</div>
   <h2>快捷键</h2>
-  <p class="scene">焦点在输入框里（备注、搜索、时间码编辑）时，快捷键不会触发。键位可在 <b>设置 → 快捷键</b> 里自定义：逐帧 / 逐秒 / 减速加速成对选择（←→、↑↓、PageUp/PageDown、, .、【】、+ -、J L，默认方向键不绑定）；标注截图 / 截图 / 录制 / 网页全屏 / 应用 LUT / 打开日志记录每项可设 1–2 个按键；与网页自带快捷键冲突时覆盖网页快捷键。下表为默认键位。</p>
+  <p class="scene">焦点在输入框里（备注、搜索、时间码编辑）时，快捷键不会触发。键位可在 <b>设置 → 快捷键</b> 里自定义：逐帧 / 逐秒 / 减速加速成对选择（←→、↑↓、PageUp/PageDown、, .、【】、+ -、J L，默认方向键不绑定）；标注截图 / 截图 / 录制 / 网页全屏 / 应用 LUT / 打开日志记录每项设 1 个组合键（最多两个键同时按，如 Shift+S）；与网页自带快捷键冲突时覆盖网页快捷键。下表为默认键位。</p>
   <div class="keys">
     <div class="kgroup"><h4>播放</h4>
       <div class="krow"><span><kbd>K</kbd></span><span>播放 / 暂停，恢复常速</span></div>
@@ -353,7 +353,7 @@ footer{margin:56px 0 0;padding:20px 0 48px;border-top:1px solid var(--line);colo
   <details><summary>换集后记录会丢吗</summary><div class="body">不会。每条记录都挂在对应分集下，面板会自动切换；「历史记录」里可以随时跳回任意分集。</div></details>
 </section>
 
-<footer><span>芒着拉片 | MG Player+ beta v5.2.0</span><span>YUMMi</span></footer>
+<footer><span>芒着拉片 | MG Player+ v5.2.0</span><span>YUMMi</span></footer>
 </main>
 <script src="help.js"></script>
 </body>

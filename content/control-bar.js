@@ -71,7 +71,7 @@
       if (typeof raw[k] === 'string' && (raw[k] === '' || STEP_PAIRS[raw[k]])) cfg[k] = raw[k];
     });
     SHORTCUT_ACTIONS.forEach(k => {
-      if (Array.isArray(raw[k])) cfg[k] = raw[k].filter(x => typeof x === 'string' && x).slice(0, 2);
+      if (Array.isArray(raw[k])) cfg[k] = raw[k].filter(x => typeof x === 'string' && x && x.split('+').length <= 2).slice(0, 1);
     });
     return cfg;
   }
