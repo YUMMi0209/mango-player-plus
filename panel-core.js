@@ -812,6 +812,7 @@ const MPP = (() => {
     els.histAll = $(cfg.histAll);
     els.histExport = $(cfg.histExport);
     els.histClear = $(cfg.histClear);
+    els.histGroup = $(cfg.histGroup);
     els.histSort = $('#hist-sort');
     bindBrandTheme();
     els.btnMatchNotes = document.getElementById('btn-match-notes');
@@ -2403,6 +2404,24 @@ const MPP = (() => {
       load(true);
       panelToast('已清除 ' + keys.length + ' 个视频的记录');
     });
+    if (els.histGroup) els.histGroup.addEventListener('click', async () => {
+      const keys = [...histSel].filter(k => histItems.some(it => it.key === k));
+      if (!keys.length) return;
+      // 预填：已选记录都在同一组时带出该组名
+      const grps = new Set(keys.map(k => { const it = histItems.find(x => x.key === k); return it ? histGroupOfItem(it) : ''; }).filter(Boolean));
+      const initial = grps.size === 1 ? [...grps][0] : '';
+      const name = await histGroupPrompt('批量分组', '把已选的 ' + keys.length + ' 条记录移动到同一个分组；也可以输入一个新分组名。', initial, '恢复自动分组');
+      if (name == null) return;
+      keys.forEach(k => {
+        const it = histItems.find(x => x.key === k);
+        if (name === '') { delete histGroupMap[k]; if (it) it.group = histGroupFromTitle(it.title || '') || it.title || k; }
+        else { histGroupMap[k] = name; if (it) it.group = name; }
+      });
+      saveHistGroupMap();
+      renderHistory();
+      saveHistSel();
+      panelToast(name === '' ? ('已恢复自动分组（' + keys.length + ' 条）') : ('已把 ' + keys.length + ' 条记录移动到「' + name + '」'));
+    });
     if (els.histExport) els.histExport.addEventListener('click', () => {
       exportHistory().catch(e => panelToast('导出失败：' + ((e && e.message) || e)));
     });
@@ -3682,6 +3701,10 @@ const MPP = (() => {
     if (els.histSelInfo) els.histSelInfo.textContent = '已选 ' + n2 + ' 条记录';
     if (els.histClear) els.histClear.disabled = n2 === 0;
     if (els.histExport) els.histExport.disabled = n2 === 0;
+    if (els.histGroup) {
+      els.histGroup.disabled = n2 === 0;
+      els.histGroup.title = n2 ? ('批量分组（已选 ' + n2 + ' 条记录）') : '批量分组（把选中的记录移动到分组）';
+    }
     if (els.histAll) {
       const all = histItems.length > 0 && n2 === histItems.length;
       els.histAll.classList.toggle('on', all);

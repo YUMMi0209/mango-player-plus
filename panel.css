@@ -681,3 +681,9 @@ footer button.icon-btn,#btn-all,#btn-clear,#btn-search{width:34px;padding:0;disp
 .sc-foot .sc-cancel:hover{background:var(--btn-h)}
 .sc-foot .sc-save{background:var(--primary);color:var(--on-orange);box-shadow:var(--primary-bevel)}
 .sc-foot .sc-save:hover{background:var(--primary-h)}
+
+/* 粘贴文本展开：拖放框自动隐藏，文本区占满第一步空间（第一步高度仍为 186px，弹窗总高度不变） */
+.qc-stage[data-stage="1"].paste-open .qc-drop{display:none}
+.qc-stage[data-stage="1"].paste-open .qc-paste{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;margin-top:0}
+.qc-stage[data-stage="1"].paste-open .qc-paste-box{flex:1 1 auto;min-height:0;margin-top:8px}
+.qc-stage[data-stage="1"].paste-open .qc-paste-area{flex:1 1 auto;height:auto;min-height:80px;resize:none}

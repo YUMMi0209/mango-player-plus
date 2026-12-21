@@ -81,10 +81,6 @@
         <span class="set-tag">实验</span>
         <label class="switch"><input type="checkbox" id="tog-rec-high"><span class="track"></span></label>
       </div>
-      <div class="set-row set-static">
-        <span class="set-label">网页刷新时自动重载</span>
-        <span class="set-tag">自动</span>
-      </div>
       <div class="set-actions">
         <button id="btn-webfs" type="button" class="set-action-btn">
           <svg viewBox="0 0 16 16"><path d="M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 6.5v-4M6.5 2.5h-4v4M9.5 13.5h4v-4"/></svg>
@@ -118,6 +114,9 @@
         </button>
         <span class="hist-sel" id="hist-sel">已选 0 条记录</span>
         <span class="grow"></span>
+        <button type="button" id="hist-group" class="hist-act" title="批量分组（把选中的记录移动到分组）" disabled>
+          <svg viewBox="0 0 16 16"><path d="M2.5 4.5a1 1 0 0 1 1-1h3l1.3 1.5h5.2a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1h-10a1 1 0 0 1-1-1z"/></svg>
+        </button>
         <button type="button" id="hist-clear" class="hist-act danger" title="删除选中" disabled>
           <svg viewBox="0 0 16 16"><path d="M2.5 4.5h11M6.5 2.5h3M4 4.5l.7 9h6.6l.7-9M6.5 7v4M9.5 7v4"/></svg>
         </button>

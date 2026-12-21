@@ -44,7 +44,8 @@
     histImport: '#hist-import',
     histAll: '#hist-all',
     histExport: '#hist-export',
-    histClear: '#hist-clear'
+    histClear: '#hist-clear',
+    histGroup: '#hist-group'
   });
 
   MPP.load(true);
