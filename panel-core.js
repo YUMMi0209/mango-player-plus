@@ -2420,7 +2420,7 @@ const MPP = (() => {
       // 预填：已选记录都在同一组时带出该组名
       const grps = new Set(keys.map(k => { const it = histItems.find(x => x.key === k); return it ? histGroupOfItem(it) : ''; }).filter(Boolean));
       const initial = grps.size === 1 ? [...grps][0] : '';
-      const name = await histGroupPrompt('批量分组', '把已选的 ' + keys.length + ' 条记录移动到同一个分组；也可以输入一个新分组名。', initial, '恢复自动分组');
+      const name = await histGroupPrompt('批量分组', initial, '恢复自动分组');
       if (name == null) return;
       pushHistGroupUndo();
       keys.forEach(k => { if (name === '') delete histGroupMap[k]; else histGroupMap[k] = name; });
@@ -3758,7 +3758,7 @@ const MPP = (() => {
     return true;
   }
   // 分组名输入弹窗（移动 / 重命名共用）；resolve(分组名) / resolve('') = 恢复自动 / resolve(null) = 取消
-  function histGroupPrompt(title, message, initial, autoLabel) {
+  function histGroupPrompt(title, initial, autoLabel) {
     return new Promise(resolve => {
       const old = document.getElementById('hist-gprompt');
       if (old) old.remove();
@@ -3769,12 +3769,11 @@ const MPP = (() => {
       m.id = 'hist-gprompt'; m.className = 'mpp-mask';
       m.innerHTML = '<div class="mpp-modal hg-modal" role="dialog" aria-modal="true">' +
         '<div class="mpp-modal-title">' + title + '</div>' +
-        (message ? '<div class="mpp-modal-msg hg-msg">' + esc(message) + '</div>' : '') +
-        '<input class="hg-input" type="text" maxlength="60" placeholder="输入分组名（也可点下面的现有分组）" value="' + esc(initial || '') + '">' +
+        '<input class="hg-input" type="text" maxlength="60" placeholder="分组名" value="' + esc(initial || '') + '">' +
         '<div class="hg-chips"><span>现有分组</span>' + (chips || '<em>暂无</em>') + '</div>' +
         '<div class="hg-err" hidden></div>' +
         '<div class="mpp-modal-actions hg-actions">' +
-        (autoLabel ? '<button type="button" class="hg-auto" title="取消手动分组，恢复按节目自动分组">' + autoLabel + '</button>' : '') +
+        (autoLabel ? '<button type="button" class="hg-auto">' + autoLabel + '</button>' : '') +
         '<span class="grow"></span><button type="button" class="hg-cancel">取消</button><button type="button" class="mpp-ok hg-save">保存</button></div></div>';
       document.body.appendChild(m);
       const input = m.querySelector('.hg-input');
@@ -3812,7 +3811,7 @@ const MPP = (() => {
     const it = histItems.find(x => x.key === key);
     if (!it) return;
     const cur = histGroupOfItem(it);
-    const name = await histGroupPrompt('移动到分组', '把「' + (it.title || it.key) + '」放到指定分组；也可以输入一个新分组名。', cur, '恢复自动分组');
+    const name = await histGroupPrompt('移动到分组', cur, '恢复自动分组');
     if (name == null || name === cur) return;
     pushHistGroupUndo();
     if (name === '') delete histGroupMap[key];
@@ -3825,7 +3824,7 @@ const MPP = (() => {
   }
   async function histRenameGroup(oldName) {
     if (!oldName) return;
-    const name = await histGroupPrompt('重命名本组', '「' + oldName + '」组里的全部视频将一起改名为新分组名。', oldName, null);
+    const name = await histGroupPrompt('重命名本组', oldName, null);
     if (name == null || name === oldName) return;
     pushHistGroupUndo();
     let cnt = 0;
@@ -3888,7 +3887,7 @@ const MPP = (() => {
       head.innerHTML = '<span class="hist-gchev" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M4 6l4 4 4-4"/></svg></span>' +
         '<input type="checkbox" class="chk hist-gchk" title="全选 / 取消本组">' +
         '<span class="hist-gname" title="' + esc(gr.name) + '">' + esc(gr.name) + '</span>' +
-        '<span class="hist-gcount" title="本组视频数">' + gr.items.length + '</span>' +
+        '<span class="hist-gcount">' + gr.items.length + '</span>' +
         '<button type="button" class="hist-gedit" title="重命名本组" aria-label="重命名本组"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.6 2.8l3.6 3.6"/><path d="M3 13l1-4 7.2-7.2 3.6 3.6L7.6 12z"/></svg></button>';
       wrap.appendChild(head);
       const body = document.createElement('div');
@@ -4043,14 +4042,14 @@ const MPP = (() => {
         '<span class="sc-sel"><select data-k="' + id + '">' + SC_PAIR_DEFS.map(([v, t]) => '<option value="' + v + '">' + t + '</option>').join('') + '</select></span></div>').join('');
       const actsHtml = SC_ACTION_DEFS.map(([id, label, desc]) =>
         '<div class="sc-row"><span class="sc-label">' + label + (desc ? '<small>' + desc + '</small>' : '') + '</span><span class="sc-keys">' +
-        '<button type="button" class="sc-key" data-act="' + id + '" data-slot="0" title="点击修改组合键"></button>' +
+        '<button type="button" class="sc-key" data-act="' + id + '" data-slot="0"></button>' +
         '</span></div>').join('');
       mask.innerHTML =
         '<div class="mpp-modal sc-modal" role="dialog" aria-modal="true" aria-label="快捷键">' +
-        '<div class="sc-head"><div class="sc-heading">快捷键</div><button type="button" class="sc-close" aria-label="关闭" title="关闭">×</button></div>' +
+        '<div class="sc-head"><div class="sc-heading">快捷键</div><button type="button" class="sc-close" aria-label="关闭">×</button></div>' +
         '<div class="sc-body">' +
-          '<div class="sc-card"><div class="sc-card-title">步进与速度<span>成对选择</span></div>' + pairsHtml + '</div>' +
-          '<div class="sc-card"><div class="sc-card-title">功能快捷键<span>每项 1 个组合键</span></div>' + actsHtml + '</div>' +
+          '<div class="sc-card"><div class="sc-card-title">步进与速度</div>' + pairsHtml + '</div>' +
+          '<div class="sc-card"><div class="sc-card-title">功能快捷键</div>' + actsHtml + '</div>' +
         '</div>' +
         '<div class="sc-err" hidden></div>' +
         '<div class="sc-foot">' +
