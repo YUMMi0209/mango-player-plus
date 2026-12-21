@@ -131,7 +131,7 @@ footer{margin:56px 0 0;padding:20px 0 48px;border-top:1px solid var(--line);colo
   <h2>审片打点，交一份片段表</h2>
   <p class="scene">你在审一集节目，需要把<b>有问题的镜头</b>和<b>可用的片段</b>记下来，最后交一份带时间码的 Excel。</p>
   <ol class="steps">
-    <li><b>用键盘控制播放</b><kbd>K</kbd> 播放 / 暂停，<kbd>J</kbd> <kbd>L</kbd> 逐级减速 / 加速（0.25X～16X），<kbd>空格</kbd> 回到常速；<kbd>,</kbd> <kbd>.</kbd> 逐帧，<kbd>PageUp</kbd> <kbd>PageDown</kbd> 前后 1 秒（可在「设置 → 修改快捷键」换成 <kbd>↑</kbd> <kbd>↓</kbd> 等）。中文输入法下的全角 <kbd>，</kbd> <kbd>。</kbd> 也有效。</li>
+    <li><b>用键盘控制播放</b><kbd>K</kbd> 播放 / 暂停，<kbd>J</kbd> <kbd>L</kbd> 逐级减速 / 加速（0.25X～16X），<kbd>空格</kbd> 回到常速；<kbd>,</kbd> <kbd>.</kbd> 逐帧，<kbd>PageUp</kbd> <kbd>PageDown</kbd> 前后 1 秒（可在「设置 → 快捷键」换成 <kbd>↑</kbd> <kbd>↓</kbd> 等）。中文输入法下的全角 <kbd>，</kbd> <kbd>。</kbd> 也有效。</li>
     <li><b>边看边打点</b><kbd>I</kbd> 打入点、<kbd>O</kbd> 打出点，两者组成一条<b>片段</b>（自动算时长）；<kbd>M</kbd> 打一个<b>标记点</b>。<kbd>Shift</kbd>+<kbd>I</kbd> / <kbd>O</kbd> / <kbd>M</kbd> 跳回最近打下的点。画面顶部时间码会显示 <span class="mono">IN</span> / <span class="mono">OUT</span> / <span class="mono">MARK</span> 状态。</li>
     <li><b>打开面板整理</b>点工具栏图标。列表里时间码按类型着色：<span class="tc in">入点</span>、<span class="tc out">出点</span>、<span class="tc mk">标记点</span>。
       <ul>
@@ -252,7 +252,7 @@ footer{margin:56px 0 0;padding:20px 0 48px;border-top:1px solid var(--line);colo
   <ol class="steps">
     <li><b>打开直播模式</b>直播页默认开启；其他页面在设置里打开（刷新后回到关闭）。顶部时间码变为系统时间 <span class="mono">HHMMSSFF</span>（按 25fps 折算帧号），状态标签显示 <span class="mono">LIVE</span>。</li>
     <li><b>照常打点、截图、录制</b>记录、截图和录制的时间码与文件名都使用系统时间。</li>
-    <li><b>回看</b>：方向键默认不绑定功能；可在「设置 → 修改快捷键」把逐秒键位设成 <kbd>←</kbd> <kbd>→</kbd> 等。</li>
+    <li><b>回看</b>：方向键默认不绑定功能；可在「设置 → 快捷键」把逐秒键位设成 <kbd>←</kbd> <kbd>→</kbd> 等。</li>
   </ol>
   <div class="tip plain"><div>直播模式下时间码不对应视频位置，所以<b>按时间码跳转的功能都会停用</b>（输入跳转、点记录跳转、链接定位），「时间码显示回避」也会关闭。</div></div>
 </section>
@@ -263,7 +263,7 @@ footer{margin:56px 0 0;padding:20px 0 48px;border-top:1px solid var(--line);colo
   <h2>管理多个视频的记录</h2>
   <p class="scene">一周审了十几集，你想<b>回到之前的某一集</b>，或者<b>一次导出好几集</b>的日志。</p>
   <ul>
-    <li><b>历史记录</b>（面板右上角时钟图标）汇总所有打过点的视频，跨网站；<b>自动按节目分组</b>，组头可<b>全选</b>本组、点组名可<b>折叠 / 展开</b>（折叠状态会记住）；右上角可按添加时间、修改时间或名称排序，并切换升降序；点某一行打开该视频。</li>
+    <li><b>历史记录</b>（面板右上角时钟图标）汇总所有打过点的视频，跨网站；<b>自动按节目分组</b>，组头可<b>全选</b>本组、点组名可<b>折叠 / 展开</b>（折叠状态会记住）；<b>手动分组</b>：点组头铅笔可重命名整组，点每行右侧的文件夹图标可把单条移到别组 / 新分组，或「恢复自动分组」；右上角可按添加时间、修改时间或名称排序，并切换升降序；点某一行打开该视频。</li>
     <li><b>批量导出</b>：勾选多个视频点「批量导出」，每个视频一份日志表，打包成 zip；只选一个时直接给 <span class="mono">.xlsx</span>。</li>
     <li><b>删除</b>：勾选后点垃圾桶图标，重启浏览器也不会再出现。</li>
     <li><b>换集不会丢</b>：每条记录挂在对应分集下，面板自动切换显示当前分集的记录。百度网盘按链接里的媒体地址区分视频，不受改名影响。</li>
@@ -279,7 +279,7 @@ footer{margin:56px 0 0;padding:20px 0 48px;border-top:1px solid var(--line);colo
     <tr><td>应用于当前网页</td><td>实验功能：在其他网站上启用打点与记录，需要授权。</td></tr>
     <tr><td>高级录制编码/HiP</td><td>实验功能：录制改用 H.264 High Profile，画质更好但对显卡驱动要求更高。</td></tr>
     <tr><td>网页刷新时自动重载</td><td>刷新网页即自动加载最新代码，不再需要手动重载插件。</td></tr>
-    <tr><td>修改快捷键</td><td>点按钮打开弹窗：逐帧 / 逐秒 / 减速加速可成对换键（←→、↑↓、PageUp/PageDown、, .、【】、+ -、J L）；标注截图 / 截图 / 录制 / 网页全屏 / 应用LUT / 打开日志记录每项可设 1–2 个按键；方向键默认不绑定；与网页自带快捷键冲突时覆盖网页快捷键。</td></tr>
+    <tr><td>快捷键</td><td>点按钮打开弹窗：逐帧 / 逐秒 / 减速加速可成对换键（←→、↑↓、PageUp/PageDown、, .、【】、+ -、J L）；标注截图 / 截图 / 录制 / 网页全屏 / 应用LUT / 打开日志记录每项可设 1–2 个按键；方向键默认不绑定；与网页自带快捷键冲突时覆盖网页快捷键。</td></tr>
   </table>
   <div class="tip plain"><div>亮色 / 暗色：把鼠标移到面板标题旁的橙色点上，圆点会变成太阳（切亮色）或月亮（切暗色），点一下切换；<b>只有圆点可点</b>，「日志记录」标题不触发。撤销：<kbd>Ctrl</kbd>+<kbd>Z</kbd> 或 <kbd>Z</kbd> 撤销上一步（打点 / 备注 / 颜色 / 时间码 / 导入 / 删除 / 插件触发的跳转）。</div></div>
 </section>
@@ -288,14 +288,14 @@ footer{margin:56px 0 0;padding:20px 0 48px;border-top:1px solid var(--line);colo
 <section id="keys">
   <div class="sec-tag">速查</div>
   <h2>快捷键</h2>
-  <p class="scene">焦点在输入框里（备注、搜索、时间码编辑）时，快捷键不会触发。键位可在 <b>设置 → 修改快捷键</b> 里自定义：逐帧 / 逐秒 / 减速加速成对选择（←→、↑↓、PageUp/PageDown、, .、【】、+ -、J L，默认方向键不绑定）；标注截图 / 截图 / 录制 / 网页全屏 / 应用 LUT / 打开日志记录每项可设 1–2 个按键；与网页自带快捷键冲突时覆盖网页快捷键。下表为默认键位。</p>
+  <p class="scene">焦点在输入框里（备注、搜索、时间码编辑）时，快捷键不会触发。键位可在 <b>设置 → 快捷键</b> 里自定义：逐帧 / 逐秒 / 减速加速成对选择（←→、↑↓、PageUp/PageDown、, .、【】、+ -、J L，默认方向键不绑定）；标注截图 / 截图 / 录制 / 网页全屏 / 应用 LUT / 打开日志记录每项可设 1–2 个按键；与网页自带快捷键冲突时覆盖网页快捷键。下表为默认键位。</p>
   <div class="keys">
     <div class="kgroup"><h4>播放</h4>
       <div class="krow"><span><kbd>K</kbd></span><span>播放 / 暂停，恢复常速</span></div>
       <div class="krow"><span><kbd>J</kbd> <kbd>L</kbd></span><span>减速 / 加速</span></div>
       <div class="krow"><span><kbd>空格</kbd></span><span>恢复常速，不暂停</span></div>
       <div class="krow"><span><kbd>,</kbd> <kbd>.</kbd></span><span>后退 / 前进一帧</span></div>
-      <div class="krow"><span><kbd>PageUp</kbd> <kbd>PageDown</kbd></span><span>后退 / 前进 1 秒（可在设置 → 修改快捷键里换成 ↑ ↓ / ← → 等）</span></div>
+      <div class="krow"><span><kbd>PageUp</kbd> <kbd>PageDown</kbd></span><span>后退 / 前进 1 秒（可在设置 → 快捷键里换成 ↑ ↓ / ← → 等）</span></div>
     </div>
     <div class="kgroup"><h4>打点</h4>
       <div class="krow"><span><kbd>I</kbd> <kbd>O</kbd></span><span>入点 / 出点（组成片段）</span></div>

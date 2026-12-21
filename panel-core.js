@@ -445,6 +445,7 @@ const MPP = (() => {
   let els = {};
   let histItems = [];
   let histSel = new Set();
+  let histGroupMap = {};   // 手动分组：{ 历史 key: 分组名 }（优先于自动分组；存在 chrome.storage.local）
 
   const MARK_COLORS = [
     ['红', '#e74c3c'], ['橙', '#ff7a1a'], ['蓝', '#3498db'], ['绿', '#2ecc71'], ['灰', '#9aa0a6']
@@ -819,7 +820,7 @@ const MPP = (() => {
     try {
       chrome.storage.onChanged.addListener((ch, area) => {
         if (area !== 'local') return;
-        if (!ch || (!ch.mpp_history && !ch.mpp_imported && !ch.mpp_hist_gone)) return;
+        if (!ch || (!ch.mpp_history && !ch.mpp_imported && !ch.mpp_hist_gone && !ch.mpp_hist_group_map)) return;
         if (els.historyMenu && !els.historyMenu.hidden) loadHistory();
       });
     } catch (e) { }
@@ -2288,11 +2289,14 @@ const MPP = (() => {
     });
     document.addEventListener('click', e => {
       if (els.historyMenu.hidden) return;
+      // 弹窗（手动分组 / 重命名 / 确认框等）里的点击不关闭历史菜单（e.target 可能已随弹窗移除，closest 仍能找到）
+      try { if (e.target && e.target.closest && e.target.closest('.mpp-mask')) return; } catch (err) { }
       if (!e.target.closest('#history-menu') && !e.target.closest('#btn-history')) els.historyMenu.hidden = true;
     });
     if (els.histList) {
       els.histList.addEventListener('click', e => {
-        // 组头：复选框 = 全选本组；其余区域 = 折叠 / 展开
+        e.stopPropagation();   // 列表内点击后重绘会让 e.target 脱离 DOM，不拦住会误触发「点外面关闭历史」
+        // 组头：复选框 = 全选本组；铅笔 = 重命名本组；其余区域 = 折叠 / 展开
         const gh = e.target.closest('.hist-ghead');
         if (gh) {
           const grpEl = gh.closest('.hist-group');
@@ -2306,6 +2310,7 @@ const MPP = (() => {
             saveHistSel();
             return;
           }
+          if (e.target.closest('.hist-gedit')) { histRenameGroup(gname); return; }
           if (histCollapsed.has(gname)) histCollapsed.delete(gname); else histCollapsed.add(gname);
           saveHistCollapsed();
           grpEl.classList.toggle('collapsed', histCollapsed.has(gname));
@@ -2314,6 +2319,7 @@ const MPP = (() => {
         const item = e.target.closest('.hist-item');
         if (!item) return;
         const key = item.dataset.key;
+        if (e.target.closest('.hist-mv')) { histMoveDialog(key); return; }
         // 复选框：切换选中；其余区域：打开该视频
         if (e.target.closest('.chk')) {
           if (histSel.has(key)) histSel.delete(key); else histSel.add(key);
@@ -2825,6 +2831,7 @@ const MPP = (() => {
       pasteToggle.addEventListener('click', e => {
         e.stopPropagation();
         pasteBox.hidden = !pasteBox.hidden;
+        if (stage1) stage1.classList.toggle('paste-open', !pasteBox.hidden);
         pasteToggle.textContent = pasteBox.hidden ? '粘贴文本导入' : '收起文本';
         if (!pasteBox.hidden && pasteArea) { try { pasteArea.focus(); } catch (err) { } }
       });
@@ -3503,7 +3510,11 @@ const MPP = (() => {
     const goneP = chrome.storage.local.get('mpp_hist_gone').then(({ mpp_hist_gone }) =>
       (mpp_hist_gone && typeof mpp_hist_gone === 'object') ? mpp_hist_gone : {}
     ).catch(() => ({}));
-    Promise.all([pageP, storeP, importedP, goneP]).then(([pageRes, storeMap, importedMap, goneMap]) => {
+    const gmP = chrome.storage.local.get('mpp_hist_group_map').then(({ mpp_hist_group_map }) =>
+      (mpp_hist_group_map && typeof mpp_hist_group_map === 'object') ? mpp_hist_group_map : {}
+    ).catch(() => ({}));
+    Promise.all([pageP, storeP, importedP, goneP, gmP]).then(([pageRes, storeMap, importedMap, goneMap, groupMap]) => {
+      histGroupMap = Object.assign({}, groupMap || {});
       const gone = goneMap || {};
       let goneChanged = false;
       const map = {};
@@ -3588,13 +3599,17 @@ const MPP = (() => {
       histItems = Object.keys(map).map(k => ({
         key: k,
         title: map[k].title || '',
-        group: String(map[k].group || '').trim() || histGroupFromTitle(map[k].title || ''),
+        group: String(histGroupMap[k] || map[k].group || '').trim() || histGroupFromTitle(map[k].title || ''),
         url: map[k].url || '',
         marks: map[k].marks || 0,
         inOut: map[k].inOut || 0,
         addedAt: Number(map[k].createdAt) || Number(map[k].savedAt) || 0,
         savedAt: Number(map[k].savedAt) || 0
       }));
+      // 清理已不存在记录的手动分组
+      let gmChanged = false;
+      Object.keys(histGroupMap).forEach(k => { if (!(k in map)) { delete histGroupMap[k]; gmChanged = true; } });
+      if (gmChanged) chrome.storage.local.set({ mpp_hist_group_map: histGroupMap }).catch(() => { });
       sortHistItems();
       renderHistory();
       restoreHistSel();
@@ -3675,6 +3690,88 @@ const MPP = (() => {
     }
   }
 
+  function histGroupOfItem(it) {
+    return histGroupMap[it.key] || it.group || histGroupFromTitle(it.title || '') || it.title || it.key;
+  }
+  function saveHistGroupMap() { chrome.storage.local.set({ mpp_hist_group_map: histGroupMap }).catch(() => { }); }
+  // 分组名输入弹窗（移动 / 重命名共用）；resolve(分组名) / resolve('') = 恢复自动 / resolve(null) = 取消
+  function histGroupPrompt(title, message, initial, autoLabel) {
+    return new Promise(resolve => {
+      const old = document.getElementById('hist-gprompt');
+      if (old) old.remove();
+      const names = [];
+      histItems.forEach(it => { const g = histGroupOfItem(it); if (g && names.indexOf(g) < 0) names.push(g); });
+      const chips = names.map(nm => '<button type="button" class="hg-chip" data-g="' + esc(nm) + '">' + esc(nm) + '</button>').join('');
+      const m = document.createElement('div');
+      m.id = 'hist-gprompt'; m.className = 'mpp-mask';
+      m.innerHTML = '<div class="mpp-modal hg-modal" role="dialog" aria-modal="true">' +
+        '<div class="mpp-modal-title">' + title + '</div>' +
+        (message ? '<div class="mpp-modal-msg hg-msg">' + esc(message) + '</div>' : '') +
+        '<input class="hg-input" type="text" maxlength="60" placeholder="输入分组名（也可点下面的现有分组）" value="' + esc(initial || '') + '">' +
+        '<div class="hg-chips"><span>现有分组</span>' + (chips || '<em>暂无</em>') + '</div>' +
+        '<div class="hg-err" hidden></div>' +
+        '<div class="mpp-modal-actions hg-actions">' +
+        (autoLabel ? '<button type="button" class="hg-auto" title="取消手动分组，恢复按节目自动分组">' + autoLabel + '</button>' : '') +
+        '<span class="grow"></span><button type="button" class="hg-cancel">取消</button><button type="button" class="mpp-ok hg-save">保存</button></div></div>';
+      document.body.appendChild(m);
+      const input = m.querySelector('.hg-input');
+      const err = m.querySelector('.hg-err');
+      let done = false;
+      const finish = v => {
+        if (done) return; done = true;
+        try { document.removeEventListener('keydown', onKey, true); } catch (e) { }
+        try { m.remove(); } catch (e) { }
+        resolve(v);
+      };
+      const submit = () => {
+        let v = input.value.trim();
+        if (!v) { err.hidden = false; err.textContent = '请输入分组名'; try { input.focus(); } catch (e) { } return; }
+        if (v.length > 60) v = v.slice(0, 60);
+        finish(v);
+      };
+      const onKey = e => {
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(null); }
+        else if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); submit(); }
+      };
+      document.addEventListener('keydown', onKey, true);
+      m.addEventListener('click', e => {
+        if (e.target === m) { finish(null); return; }
+        if (e.target.closest('.hg-cancel')) { finish(null); return; }
+        if (e.target.closest('.hg-save')) { submit(); return; }
+        if (e.target.closest('.hg-auto')) { finish(''); return; }
+        const chip = e.target.closest('.hg-chip');
+        if (chip) { input.value = chip.dataset.g || ''; err.hidden = true; try { input.focus(); } catch (e2) { } }
+      });
+      setTimeout(() => { try { input.focus(); input.select(); } catch (e) { } }, 30);
+    });
+  }
+  async function histMoveDialog(key) {
+    const it = histItems.find(x => x.key === key);
+    if (!it) return;
+    const cur = histGroupOfItem(it);
+    const name = await histGroupPrompt('移动到分组', '把「' + (it.title || it.key) + '」放到指定分组；也可以输入一个新分组名。', cur, '恢复自动分组');
+    if (name == null) return;
+    if (name === '') { delete histGroupMap[key]; it.group = histGroupFromTitle(it.title || '') || it.title || key; }
+    else { histGroupMap[key] = name; it.group = name; }
+    saveHistGroupMap();
+    renderHistory();
+    saveHistSel();
+    if (name !== cur) panelToast(name === '' ? '已恢复自动分组' : '已移动到「' + name + '」');
+  }
+  async function histRenameGroup(oldName) {
+    if (!oldName) return;
+    const name = await histGroupPrompt('重命名本组', '「' + oldName + '」组里的全部视频将一起改名为新分组名。', oldName, null);
+    if (name == null || name === oldName) return;
+    let cnt = 0;
+    histItems.forEach(it => {
+      if (histGroupOfItem(it) === oldName) { histGroupMap[it.key] = name; it.group = name; cnt++; }
+    });
+    saveHistGroupMap();
+    renderHistory();
+    saveHistSel();
+    if (cnt) panelToast('已重命名分组');
+  }
+
   // 历史：按节目分组（组可全选 / 折叠 / 展开，折叠状态记在本机）
   let histCollapsed = new Set();
   try {
@@ -3709,7 +3806,7 @@ const MPP = (() => {
     const groups = [];
     const gmap = new Map();
     histItems.forEach(it => {
-      const g = it.group || histGroupFromTitle(it.title || '') || it.title || it.key;
+      const g = histGroupOfItem(it);
       let arr = gmap.get(g);
       if (!arr) { arr = { name: g, items: [] }; gmap.set(g, arr); groups.push(arr); }
       arr.items.push(it);
@@ -3720,10 +3817,11 @@ const MPP = (() => {
       wrap.dataset.group = gr.name;
       const head = document.createElement('div');
       head.className = 'hist-ghead';
-      head.innerHTML = '<span class="hist-gchev" aria-hidden="true">▾</span>' +
+      head.innerHTML = '<span class="hist-gchev" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M4 6l4 4 4-4"/></svg></span>' +
         '<input type="checkbox" class="chk hist-gchk" title="全选 / 取消本组">' +
         '<span class="hist-gname" title="' + esc(gr.name) + '">' + esc(gr.name) + '</span>' +
-        '<span class="hist-gcount" title="本组视频数">' + gr.items.length + '</span>';
+        '<span class="hist-gcount" title="本组视频数">' + gr.items.length + '</span>' +
+        '<button type="button" class="hist-gedit" title="重命名本组" aria-label="重命名本组"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.6 2.8l3.6 3.6"/><path d="M3 13l1-4 7.2-7.2 3.6 3.6L7.6 12z"/></svg></button>';
       wrap.appendChild(head);
       const body = document.createElement('div');
       body.className = 'hist-gbody';
@@ -3742,6 +3840,7 @@ const MPP = (() => {
         row.innerHTML =
           '<input type="checkbox" class="chk"' + (histSel.has(it.key) ? ' checked' : '') + '>' +
           '<span class="hist-t" title="' + esc(titleTxt) + '">' + esc(disp) + '</span>' +
+          '<button type="button" class="hist-mv" title="移动到分组" aria-label="移动到分组"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.5a1 1 0 0 1 1-1h3l1.3 1.5h5.2a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1h-10a1 1 0 0 1-1-1z"/></svg></button>' +
           '<span class="hist-meta">' + it.marks + '标记·' + it.inOut + '片段</span>';
         body.appendChild(row);
       });
@@ -3814,8 +3913,8 @@ const MPP = (() => {
     ['comma', ', / .'], ['bracket', '【 / 】'], ['sign', '+ / -'], ['jl', 'J / L']
   ];
   const SC_ACTION_DEFS = [
-    ['annotateShot', '标注截图'], ['screenshot', '截图'], ['record', '录制'],
-    ['webFs', '网页全屏'], ['lut', '应用LUT'], ['openLog', '打开日志记录']
+    ['annotateShot', '标注截图', '打开标注窗口'], ['screenshot', '截图', '保存当前画面 PNG'], ['record', '录制', '开始 / 停止录制'],
+    ['webFs', '网页全屏', '铺满当前窗口'], ['lut', '应用 LUT', '循环切换颜色查找表'], ['openLog', '打开日志记录', '以独立窗口打开日志面板']
   ];
   const SC_DEFAULTS = {
     stepFrame: 'comma', stepSecond: 'pg', speed: 'jl',
@@ -3870,25 +3969,28 @@ const MPP = (() => {
       let listening = null;
       const mask = document.createElement('div');
       mask.className = 'mpp-mask sc-mask';
-      const pairRows = [['stepFrame', '逐帧：后退 / 前进'], ['stepSecond', '逐秒：后退 / 前进'], ['speed', '减速 / 加速']];
-      const pairsHtml = pairRows.map(([id, label]) =>
-        '<div class="sc-pair"><span class="sc-label">' + label + '</span>' +
-        '<select data-k="' + id + '">' + SC_PAIR_DEFS.map(([v, t]) => '<option value="' + v + '">' + t + '</option>').join('') + '</select></div>').join('');
-      const actsHtml = SC_ACTION_DEFS.map(([id, label]) =>
-        '<div class="sc-row"><span class="sc-label">' + label + '</span><span class="sc-keys">' +
+      const pairRows = [['stepFrame', '逐帧', '后退 / 前进一帧'], ['stepSecond', '逐秒', '后退 / 前进一秒'], ['speed', '减速 / 加速', '逐级调整播放速度']];
+      const pairsHtml = pairRows.map(([id, label, desc]) =>
+        '<div class="sc-pair"><span class="sc-label">' + label + '<small>' + desc + '</small></span>' +
+        '<span class="sc-sel"><select data-k="' + id + '">' + SC_PAIR_DEFS.map(([v, t]) => '<option value="' + v + '">' + t + '</option>').join('') + '</select></span></div>').join('');
+      const actsHtml = SC_ACTION_DEFS.map(([id, label, desc]) =>
+        '<div class="sc-row"><span class="sc-label">' + label + (desc ? '<small>' + desc + '</small>' : '') + '</span><span class="sc-keys">' +
         [0, 1].map(i => '<button type="button" class="sc-key" data-act="' + id + '" data-slot="' + i + '" title="点击后按新按键（Backspace/Delete 清除，Esc 取消）"></button>').join('') +
         '</span></div>').join('');
       mask.innerHTML =
-        '<div class="mpp-modal sc-modal" role="dialog" aria-modal="true" aria-label="修改快捷键">' +
-        '<div class="mpp-modal-title">修改快捷键</div>' +
-        '<div class="sc-sect">逐帧 · 逐秒 · 速度（成对选择）</div>' + pairsHtml +
-        '<div class="sc-sect">其他功能（每个最多 2 个按键）</div>' + actsHtml +
-        '<div class="sc-hint">点按键框后按下想用的键（可含 Shift / Ctrl 等组合）。与网页自带快捷键冲突时会覆盖网页快捷键；方向键默认不绑定功能，可在上面的成对选项里选择。按键框里按 Backspace / Delete 清除，Esc 取消录入。</div>' +
+        '<div class="mpp-modal sc-modal" role="dialog" aria-modal="true" aria-label="快捷键">' +
+        '<div class="sc-head"><div class="sc-heading">快捷键</div><button type="button" class="sc-close" aria-label="关闭" title="关闭">×</button></div>' +
+        '<div class="sc-sub">自定义键盘操作 · 与网页快捷键冲突时覆盖网页 · 方向键默认不绑定</div>' +
+        '<div class="sc-body">' +
+          '<div class="sc-card"><div class="sc-card-title">步进与速度<span>成对选择</span></div>' + pairsHtml + '</div>' +
+          '<div class="sc-card"><div class="sc-card-title">功能快捷键<span>每项最多 2 个按键</span></div>' + actsHtml + '</div>' +
+        '</div>' +
+        '<div class="sc-hint">点按键框后按下想用的键（可含 Shift / Ctrl 等组合）。按键框里按 Backspace / Delete 清除，Esc 取消录入。</div>' +
         '<div class="sc-err" hidden></div>' +
-        '<div class="mpp-modal-actions sc-actions">' +
+        '<div class="sc-foot">' +
         '<button type="button" class="sk-reset">恢复默认</button><span class="grow"></span>' +
         '<button type="button" class="sc-cancel">取消</button>' +
-        '<button type="button" class="mpp-ok sc-save">保存</button></div></div>';
+        '<button type="button" class="sc-save">保存</button></div></div>';
       document.body.appendChild(mask);
       const errEl = mask.querySelector('.sc-err');
       const showErr = msg => { errEl.hidden = !msg; errEl.textContent = msg || ''; };
@@ -3936,7 +4038,7 @@ const MPP = (() => {
         if (e.target === mask) { close(); return; }
         const kb = e.target.closest('.sc-key');
         if (kb) { listening = { act: kb.dataset.act, slot: Number(kb.dataset.slot) }; showErr(''); paint(); return; }
-        if (e.target.closest('.sc-cancel')) { close(); return; }
+        if (e.target.closest('.sc-close') || e.target.closest('.sc-cancel')) { close(); return; }
         if (e.target.closest('.sk-reset')) {
           const def = clone(SC_DEFAULTS);
           Object.keys(def).forEach(k => { dd[k] = def[k]; });
