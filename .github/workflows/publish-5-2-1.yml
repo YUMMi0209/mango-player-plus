@@ -48,6 +48,18 @@ jobs:
           c3c5ba6209f7c716bf9361631a88136b9a8ea63826f6353c2559c90dd88bc082  xlsx-reader.js
           ea1250ee053ac4aa45e35cc40e09014cc16d5fe3558ce951cdf3b6c312ff74d4  xlsx-writer.js
           END
+          python3 - "$RUNNER_TEMP/checksums" <<'PY'
+          import hashlib, pathlib, sys
+          for line in pathlib.Path(sys.argv[1]).read_text().splitlines():
+              expected, name = line.split("  ", 1)
+              path = pathlib.Path(name)
+              data = path.read_bytes()
+              if hashlib.sha256(data).hexdigest() != expected:
+                  win = data.replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')
+                  if hashlib.sha256(win).hexdigest() != expected:
+                      raise ValueError(name)
+                  path.write_bytes(win)
+          PY
           sha256sum -c "$RUNNER_TEMP/checksums"
           cut -c67- "$RUNNER_TEMP/checksums" | zip -q -X Mango_Player_Plus_v5.2.1.zip -@
           unzip -tq Mango_Player_Plus_v5.2.1.zip
