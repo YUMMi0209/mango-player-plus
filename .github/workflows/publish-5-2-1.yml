@@ -1,0 +1,64 @@
+name: Publish MG Player+ v5.2.1
+on:
+  push:
+    branches: ['release/v5.2.1']
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'YUMMi0209/mango-player-plus' && github.actor == 'YUMMi0209'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 7ed1512055733e54683a69c2cc06be810f714594
+          persist-credentials: false
+      - name: Verify extension files and package
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = '7ed1512055733e54683a69c2cc06be810f714594'
+          cat > "$RUNNER_TEMP/checksums" <<'END'
+          72c376c63c3f2df90f75274bbd959a0923329679ca96de47135e84ab4dd1e666  _locales/zh_CN/messages.json
+          00f60e73aa6b930441d45323591824f4aa16e7c52cfd075ea140860cc19849f4  background.js
+          2e56c5992f833e2a2fdff9671b01f4bbe0680163a08382126092394596a978b8  content/bridge.js
+          60732f4e82952075ce5734cbefc75682628ad11dbe751472abda529222f5cc3b  content/content.js
+          1b46f89325ad343f73f21c4995368921b0513d66fa0348c22e7f5f31a1daa09f  content/control-bar.js
+          0341e326b63ebba1043f0e1492c4dd00f7c9b103448b5b8685827530a6c841c5  content/lut.js
+          504397f07538f1ea89934cee31df402686922909741f0dee1e783020e9f86f54  content/remux.js
+          06b17143ae4afeb6d6b11bcede6a45ed50507065981b70a3d8eee63531401853  content/tc-parse.js
+          e07ad76f648f7d4ac570590c21baccd66fb42e2ead50baecea3858083a1f4ecf  help.html
+          c1ebb20d23b04d3ac7b3166f4e428f64c17dc2c306187a57159295647590cc0b  help.js
+          de85350cde8b95417cc262c4c568c3b75a9e4f7e60ba936ce7663700e34b2c2c  icons/icon128.png
+          2a8e4ca5754cbef4448292b9aa4da318a4501c43c70b93aee51d62e7f5f1408b  icons/icon16.png
+          82f69d0cb79b4378dfecb8093bdaed196177dd0b0bea9ee1bd1a80cabbb0736d  icons/icon256.png
+          5152e6b314973832c8183472912b4dbb3e91db8bb363a57a75446b5804c15260  icons/icon32.png
+          3f87c5844b3047d16dae06dc9ec830ae374a7bec2e1d4d8cbed18497c478664a  icons/icon64.png
+          81cc8457ef77f128d9459dcffab667ce5d9c717ebdf08d5e372c66d2a17c0002  luts/clog3-cinema-gamut-to-canon709.cube
+          721d47ff1b09550a6a2f9402e7c256ea2e9993a380b68c5c4cf7a08846e2955b  luts/slog3-sgamut3cine-to-lc709-typea.cube
+          b3cc34c41ee6d66b8572e2565222ed98f5bc45e6845c71a04196a8c7725b3389  manifest.json
+          a1aefd732cb20bdd8e06f2f11e3c2994f3d316e0567b667e2cfbb8a7dfe5b2b6  panel-core.js
+          6bfc03919d1c1be8481503e4c97ab667bab97a7c8dd398b578d7f2ba0043aae5  panel.css
+          701afe689c97909bb13dd4c13335fd5514530e17b2113a8e4da5058f02559540  popup.html
+          5619057cbfdc2f80f5ea4718ff98f41377f17fe7b8a0542d743ff8cff5057ce1  popup.js
+          650f8910ff9988a3963986a5fd561e33e0415e44b5d783af30760714d78c77d9  qc-import.js
+          e7a1732245cdaa8775388745b87d1b9095f3f124c31e53bc1f109ec9b6d387c4  rec-probe.html
+          4aac84d25e71940e1f74d11463e3ed6f6461e96d8c868dd1e0cd6628e951667c  rec-probe.js
+          91a67a7c62183f24221acf017142ebaa53cdf4b7dc536e5062a03fa010ea828a  sidebar.html
+          ddf9094cdabca0df21bad98b71ef6ba77251aeb4f3fac088799f6483bb4e0769  sidebar.js
+          c3c5ba6209f7c716bf9361631a88136b9a8ea63826f6353c2559c90dd88bc082  xlsx-reader.js
+          ea1250ee053ac4aa45e35cc40e09014cc16d5fe3558ce951cdf3b6c312ff74d4  xlsx-writer.js
+          END
+          sha256sum -c "$RUNNER_TEMP/checksums"
+          cut -c67- "$RUNNER_TEMP/checksums" | zip -q -X Mango_Player_Plus_v5.2.1.zip -@
+          unzip -tq Mango_Player_Plus_v5.2.1.zip
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create MG_Player_Plus_v5.2.1 Mango_Player_Plus_v5.2.1.zip --target 7ed1512055733e54683a69c2cc06be810f714594 --title '芒着拉片 | MG Player+ v5.2.1' --notes '### 更新内容
+          - 修复快速换集后标题错位、首次按时间码定位不准的问题。
+          - 提高日志保存可靠性，保存失败时保留草稿，避免并发编辑覆盖记录。
+          - 优化面板刷新性能，减少重复读取。
+
+          ### 安装
+          下载 Mango_Player_Plus_v5.2.1.zip 并解压，在 Chrome 或 Edge 扩展管理页开启开发者模式，选择「加载已解压的扩展程序」。'
