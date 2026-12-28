@@ -47,7 +47,7 @@ const MPP = (() => {
     }).then(results => (results && results[0]) ? results[0].result : undefined);
   }
 
-  function fnGetLogs() {
+  function fnGetLogs(knownVersion) {
     function vkey() {
       if (window.__mgpVkey) { try { return window.__mgpVkey(); } catch (e) { } }
       const m = location.pathname.match(/(\d+)\/(\d+)\.html$/);
@@ -81,6 +81,11 @@ const MPP = (() => {
       // 最后兜底：页面标题（去掉站点后缀）
       return (document.title || '').replace(/\s*[-_|–—]?\s*(?:芒果TV|芒果tv|MangoTV|mgtv|百度网盘)[^]*$/i, '').trim() || (document.title || '').trim();
     }
+    const api = window.__mgpAPI;
+    const version = api?.logVersion?.() || '';
+    const meta = { version, videoKey: vkey(), host: location.hostname, baseURL: location.origin + location.pathname,
+      title: pgTitle(), unsaved: !!api?.hasUnsavedLogs?.() };
+    if (version && knownVersion === version) return { ...meta, unchanged: true };
     let data;
     // 旧版本页面残留的 __mgpAPI 缺少 clearAll，其内存缓存可能与本地存储不一致，
     // 此时回退直接读 localStorage，避免记录“删不掉”的假象。
@@ -96,7 +101,7 @@ const MPP = (() => {
         data = { inOut: e.inOut || [], marks: e.marks || [] };
       } catch (e) { data = { inOut: [], marks: [] }; }
     }
-    return { logs: data, host: location.hostname, baseURL: location.origin + location.pathname, title: pgTitle() };
+    return { ...meta, logs: data };
   }
   function fnRemove(selObj) {
     if (window.__mgpAPI) return window.__mgpAPI.removeLogs(selObj);
@@ -107,6 +112,7 @@ const MPP = (() => {
   }
   // 页面 videoKey（与 control-bar 一致）
   function fnPageKey() {
+    if (window.__mgpVkey) return window.__mgpVkey();
     const m = location.pathname.match(/(\d+)\/(\d+)\.html$/);
     if (m) return 'id:' + m[1] + '_' + m[2];
     const m1 = location.pathname.match(/(\d+)\.html$/);
@@ -314,10 +320,12 @@ const MPP = (() => {
       : { inTC: rec.inTC, inTime: rec.inTime, outTime: rec.outTime };
   }
   // v2.0 标题重命名：写入 mpp_titles 并标记 custom，页面端保存记录时保留自定义标题
-  function fnSetTitle(title) {
+  function fnSetTitle(title, expectedPage) {
+    if (expectedPage && window.__mgpVkey &&
+        expectedPage !== location.origin + location.pathname + '|' + window.__mgpVkey()) return false;
     const t = String(title || '').trim();
     if (window.__mgpAPI && typeof window.__mgpAPI.setTitle === 'function') {
-      try { return window.__mgpAPI.setTitle(t) === true; } catch (e) { }
+      try { return window.__mgpAPI.setTitle(t) === true; } catch (e) { return false; }
     }
     function vkey() {
       if (window.__mgpVkey) { try { return window.__mgpVkey(); } catch (e) { } }
@@ -414,6 +422,7 @@ const MPP = (() => {
     keys.forEach(k => { if (k in map || k in titles) removed++; delete map[k]; delete titles[k]; });
     localStorage.setItem('mpp_logs', JSON.stringify(map));
     localStorage.setItem('mpp_titles', JSON.stringify(titles));
+    window.__mgpAPI?.discardDrafts?.(keys);
     if (keys.indexOf(vkey()) !== -1) {
       try { window.dispatchEvent(new CustomEvent('mgp-reload')); } catch (e) { }
     }
@@ -425,6 +434,7 @@ const MPP = (() => {
     try { removed = Object.keys(JSON.parse(localStorage.getItem('mpp_logs') || '{}') || {}).length; } catch (e) { }
     localStorage.removeItem('mpp_logs');
     localStorage.removeItem('mpp_titles');
+    window.__mgpAPI?.discardDrafts?.();
     try { window.dispatchEvent(new CustomEvent('mgp-reload')); } catch (e) { }
     return removed;
   }
@@ -437,7 +447,7 @@ const MPP = (() => {
   let curOrigin = '';
   let curHost = '';
   let sel = { io: new Set(), mk: new Set() };
-  let lastSig = '';
+  let lastSig = '', lastVersion = '', warnedUnsaved = false;
   let lastBaseURL = null;     // 上一次成功读到记录的页面 URL（用于检测换集 / 换页）
   let loadSeq = 0;            // 载入请求序号：慢的旧请求不能覆盖新页面
   let loadRetryTimer = 0;
@@ -833,7 +843,7 @@ const MPP = (() => {
         pageKickTimer = setTimeout(() => { try { load(!!force); } catch (e) { } }, 150);
       };
       chrome.tabs.onUpdated.addListener((id, info) => {
-        if (info && (info.status === 'complete' || info.status === 'loading' || info.url)) kick(false);
+        if (info && (info.title || info.status === 'complete' || info.status === 'loading' || info.url)) kick(false);
       });
       chrome.tabs.onActivated.addListener(() => kick(true));
     } catch (e) { }
@@ -1047,10 +1057,11 @@ const MPP = (() => {
   async function load(force) {
     const mySeq = ++loadSeq;
     let res;
-    try { res = await execInPage(fnGetLogs); } catch (e) { res = null; }
+    try { res = await execInPage(fnGetLogs, [force ? '' : lastVersion]); } catch (e) { res = null; }
+    if (mySeq !== loadSeq) return true;
+    clearTimeout(loadRetryTimer);
     // 页面切换 / 导航瞬间可能取不到（脚本暂时不可用）：保留当前列表、稍后重试，不清空
     if (!res) {
-      clearTimeout(loadRetryTimer);
       loadRetryTimer = setTimeout(() => { try { load(false); } catch (e) { } }, 250);
       return false;
     }
@@ -1092,7 +1103,8 @@ const MPP = (() => {
     }
     setVisible(valid);
     pageValid = valid;
-    // 标题始终跟随当前网页：未开启「应用于当前网页」的页面也显示网页名，而非残留上一页标题
+    if (res.unsaved && !warnedUnsaved) panelToast('日志尚未保存，请先导出备份');
+    warnedUnsaved = !!res.unsaved;
     if (els.pageTitle) {
       const t = (res && res.title) || '';
       // 标题编辑中不打断显隐，避免输入框与标题同时出现
@@ -1107,17 +1119,20 @@ const MPP = (() => {
       }
     }
     // 页面变化（换集 / 换页）：即使记录内容相同也要重新载入（标题、边界态、勾选都跟着换）
-    const baseNow = res.baseURL || '';
+    if (res.unchanged) return true;
+    const baseNow = (res.baseURL || '') + '|' + (res.videoKey || '');
     const pageChanged = !!baseNow && lastBaseURL !== null && baseNow !== lastBaseURL;
-    if (baseNow) lastBaseURL = baseNow;
+
     if (!valid) return false;
-    const sig = JSON.stringify(res.logs);
+    const sig = res.version || JSON.stringify(res.logs);
     if (!force && !pageChanged && sig === lastSig) return true;
     // 备注 / 标题 / 时间码编辑中：跳过本轮刷新，避免重建列表销毁输入框打断编辑（保存后下一轮自动同步）
     if (!force && document.querySelector('.note-edit:not([hidden])')) return true;
     if (!force && document.querySelector('.pg-title-edit')) return true;
     if (!force && document.querySelector('.tc-edit')) return true;
     if (pageChanged) { sel.io.clear(); sel.mk.clear(); }
+    lastBaseURL = baseNow;
+    lastVersion = res.version || '';
     lastSig = sig;
     // 圆点小玩法：记录数变化时脉冲一下（首次加载不算）
     const recCount = (res.logs && res.logs.marks ? res.logs.marks.length : 0) + (res.logs && res.logs.inOut ? res.logs.inOut.length : 0);
@@ -1454,14 +1469,16 @@ const MPP = (() => {
     }
     syncColorChips();
     if (els.searchIn) {
+      let searchTimer;
       els.searchIn.addEventListener('input', () => {
         noteQuery = els.searchIn.value.trim().toLowerCase();
-        render();
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(render, 100);
       });
       els.searchIn.addEventListener('keydown', e => {
         e.stopPropagation();
         if (e.key === 'Escape') { e.preventDefault(); openSearch(false); }
-        else if (e.key === 'Enter') { e.preventDefault(); els.searchIn.blur(); }
+        else if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); clearTimeout(searchTimer); render(); els.searchIn.blur(); }
         if (e.isComposing) return;
       });
     }
@@ -3932,6 +3949,7 @@ const MPP = (() => {
       const input = document.createElement('input');
       input.type = 'text';
       input.className = 'pg-title-edit';
+      const editingPage = lastBaseURL;
       input.value = el.textContent;
       input.maxLength = 80;
       input.title = '修改标题，Enter 保存，Esc 取消';
@@ -3956,7 +3974,9 @@ const MPP = (() => {
         const val = save ? input.value.trim() : '';
         if (val) {
           el.textContent = val;
-          execInPage(fnSetTitle, [val]).catch(() => { });
+          execInPage(fnSetTitle, [val, editingPage]).catch(() => false).then(ok => {
+            if (!ok) { panelToast('标题未保存，请确认当前视频'); load(true); }
+          });
         }
       };
       input.addEventListener('keydown', e => {

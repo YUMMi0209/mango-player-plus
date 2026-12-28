@@ -46,7 +46,21 @@
   document.addEventListener('loadedmetadata', (e) => {
     if (e.target.tagName === 'VIDEO') scan();
   }, true);
-  new MutationObserver(() => scan()).observe(
+  // 大量字幕、弹幕和进度更新不会改变播放器，避免逐次触发布局测量。
+  let scanPending = false;
+  function scheduleScan(mutations) {
+    if (scanPending) return;
+    if (currentVideo?.isConnected && !mutations.some(m => {
+      if (m.target.tagName === 'VIDEO') return true;
+      for (const node of m.addedNodes) {
+        if (node.nodeType === 1 && (node.tagName === 'VIDEO' || node.querySelector('video'))) return true;
+      }
+      return false;
+    })) return;
+    scanPending = true;
+    requestAnimationFrame(() => { scanPending = false; scan(); });
+  }
+  new MutationObserver(scheduleScan).observe(
     document.body || document.documentElement,
     { childList: true, subtree: true }
   );

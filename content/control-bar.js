@@ -2,6 +2,7 @@
  * MG Player+ v2.0 — Video control bar
  */
 (function () {
+  let video;
   let FPS = 25;
   window.__mgpFps = FPS;
   // 录制 remux（fMP4 → 经典 MP4）：IIFE 启动时捕获引用，防止页面脚本事后篡改 window.MPGRemux
@@ -212,23 +213,32 @@
   }
   function mgtvAutoInfo() {
     if (!/(^|\.)mgtv\.com$/i.test(location.hostname)) return null;
-    let full = '';
-    try {
-      const scripts = document.querySelectorAll('script[type="application/ld+json"]');
-      for (const sc of scripts) {
-        if (full) break;
-        try {
-          const j = JSON.parse(sc.textContent || '');
-          const arr = Array.isArray(j) ? j : [j];
-          for (const x of arr) {
-            if (x && typeof x.name === 'string' && /VideoObject|TVEpisode|Movie|Episode/.test(String(x['@type'] || '')) && x.name.trim()) { full = x.name; break; }
-          }
-        } catch (e) { }
-      }
-    } catch (e) { }
-    const vi = mgtvVideoInfo();
-    if (!full && vi && vi.video && typeof vi.video.partName === 'string') full = vi.video.partName;
-    if (!full) full = stripTitleSiteSuffix(document.title);
+    const id = (location.pathname.match(/(\d+)\.html$/) || [])[1];
+    let vi = mgtvVideoInfo();
+    const dataId = vi?.video?.videoId ?? vi?.video?.vid ?? vi?.video?.id;
+    if (id && dataId != null && String(dataId) !== id) vi = null;
+    const part = String(vi?.video?.partName || '').trim();
+    const doc = stripTitleSiteSuffix(document.title);
+    let full = id && String(dataId) === id ? part : '';
+    // SPA 常保留首集的结构化数据。换集后只接受能匹配当前视频的条目。
+    if (!full) for (const sc of document.querySelectorAll('script[type="application/ld+json"]')) {
+      try {
+        const json = JSON.parse(sc.textContent);
+        for (const x of [].concat(json)) {
+          if (!x || !/VideoObject|TVEpisode|Movie|Episode/.test(x['@type']) || !x.name) continue;
+          const linked = String(x.url || x['@id'] || '').match(/(\d+)\.html/);
+          if (linked && id ? linked[1] !== id : titleRouteChanged) continue;
+          full = String(x.name);
+          break;
+        }
+      } catch (e) { }
+      if (full) break;
+    }
+    if (!full && titleRouteChanged) {
+      full = (doc !== previousDocTitle && doc) || (part !== previousPart && part) || '';
+      if (!full) return null;
+    }
+    if (!full) full = part || doc;
     full = stripTitleSiteSuffix(full);
     if (!full) return null;
     let series = (vi && vi.clip && typeof vi.clip.clipName === 'string') ? String(vi.clip.clipName).trim() : '';
@@ -240,6 +250,7 @@
       } catch (e) { }
     }
     let rest = '';
+    if (series && full === part && !full.startsWith(series) && /^第.*[期集话回]/.test(full)) full = series + ' ' + full;
     if (series && full.indexOf(series) === 0) {
       // 系列名可能不带年份/季数（如「示例节目」）而标题是「示例节目2026」→ 跟上紧跟的数字
       const ym = /^[0-9０-９]{1,4}/.exec(full.slice(series.length));
@@ -307,21 +318,67 @@
     if (!title) return null;
     return { title: title, group: groupFromAutoTitle(title) };
   }
-  let autoTitleCache = { key: '\u0000', info: null };
+  let titleRouteChanged = false, previousDocTitle = '', previousPart = '';
+  let titleRoute = videoKey(), observedDoc = stripTitleSiteSuffix(document.title);
+  let observedPart = window.__NUXT__?.state?.todos?.VIDEOINFO?.video?.partName || '';
+  let autoTitleCache = {}, titleTimer;
+  function trackTitleRoute() {
+    const key = videoKey();
+    if (key !== titleRoute) {
+      previousDocTitle = observedDoc;
+      previousPart = observedPart;
+      titleRoute = key;
+      titleRouteChanged = true;
+      autoTitleCache = {};
+    }
+    observedDoc = stripTitleSiteSuffix(document.title);
+    observedPart = window.__NUXT__?.state?.todos?.VIDEOINFO?.video?.partName || '';
+  }
+  function refreshEpisodeTitle() {
+    trackTitleRoute();
+    clearTimeout(titleTimer);
+    const key = titleRoute;
+    let attempt = 0;
+    function refresh() {
+      if (key !== videoKey() || logsKey !== key) return;
+      autoTitleCache = {};
+      const name = autoTitle();
+      if (name && name !== key && !pendingLogs.has(key) && (logs.marks.length || logs.inOut.length)) {
+        try {
+          const old = JSON.parse(localStorage.getItem('mpp_titles') || '{}')[key];
+          if (!old?.custom && old?.title !== name) {
+            for (const row of [...logs.marks, ...logs.inOut]) {
+              if (!row.title || row.title === old?.title || row.title === key) row.title = name;
+            }
+            saveLogs();
+          }
+        } catch (e) { }
+      }
+      if (++attempt < 5) titleTimer = setTimeout(refresh, 300 * attempt);
+    }
+    titleTimer = setTimeout(refresh, 120);
+  }
   function autoTitleInfo() {
+    trackTitleRoute();
     let key = '';
     try {
       const v = window.__mgp_video || video;
       key = location.href + '|' + document.title + '|' + (v ? (v.currentSrc || v.src || '') : '');
     } catch (e) { }
-    if (autoTitleCache.key === key) return autoTitleCache.info;
+    if (autoTitleCache.key === key && autoTitleCache.part === observedPart &&
+        Date.now() < autoTitleCache.until) return autoTitleCache.info;
     let info = null;
     try {
       const h = location.hostname;
       if (/(^|\.)mgtv\.com$/i.test(h)) info = mgtvAutoInfo();
       else if (/^(pan|yun)\.baidu\.com$/i.test(h)) info = baiduAutoInfo();
     } catch (e) { info = null; }
-    autoTitleCache = { key: key, info: info };
+    if (!info && titleRouteChanged && /(^|\.)mgtv\.com$/i.test(location.hostname)) {
+      let stored;
+      try { stored = JSON.parse(localStorage.getItem('mpp_titles') || '{}')[titleRoute]; } catch (e) { }
+      info = { title: stored?.custom ? titleRoute : stored?.title || titleRoute, group: stored?.group || '' };
+    }
+    autoTitleCache = { key, part: observedPart, info, until: Date.now() + 2500 };
     return info;
   }
   function autoTitle() { const i = autoTitleInfo(); return (i && i.title) ? i.title : ''; }
@@ -426,11 +483,16 @@
   const LOGS_KEY = 'mpp_logs';
   let logs = { inOut: [], marks: [] };
   let lastLogOutTime = null;
-  function readLogsMap() {
-    let raw = null;
-    try { raw = localStorage.getItem(LOGS_KEY); } catch (e) { }
-    let map = {};
-    try { map = JSON.parse(raw || '{}') || {}; } catch (e) { }
+  function readLogsMap(strict = false) {
+    let map;
+    try {
+      const raw = localStorage.getItem(LOGS_KEY);
+      map = raw === null ? {} : JSON.parse(raw);
+      if (!map || typeof map !== 'object' || Array.isArray(map)) throw new Error('Invalid log data');
+    } catch (err) {
+      if (strict) throw err;
+      return {};
+    }
     // 迁移旧版全局记录到当前视频
     if (map && Array.isArray(map.inOut) && Array.isArray(map.marks)) {
       map = { [videoKey()]: { inOut: map.inOut, marks: map.marks } };
@@ -444,6 +506,35 @@
   // 只在记录内容真的变化时推进，纯读档 / 切换视频不会动它
   let logsSavedAt = 0;
   let logsSig = '';
+  let logRevision = 0;
+  const logSession = Math.random().toString(36).slice(2);
+  const pendingLogs = new Map();
+  let retrySaveTimer;
+  const draftKey = key => 'mpp_draft:' + key;
+  function preserveDraft(key) {
+    const draft = { logs, base: logsSavedAt };
+    pendingLogs.set(key, draft);
+    try { sessionStorage.setItem(draftKey(key), JSON.stringify(draft)); } catch (e) { }
+    clearTimeout(retrySaveTimer);
+    retrySaveTimer = setTimeout(() => {
+      retrySaveTimer = null;
+      if (logsKey === key && pendingLogs.has(key) && saveLogs(false)) mgpToast('日志已重新保存', true);
+    }, 2500);
+  }
+  function discardDrafts(keys) {
+    if (keys) { keys.forEach(forgetDraft); return; }
+    for (const key of pendingLogs.keys()) forgetDraft(key);
+    try {
+      for (let i = sessionStorage.length - 1; i >= 0; i--) {
+        const k = sessionStorage.key(i);
+        if (k?.startsWith('mpp_draft:')) sessionStorage.removeItem(k);
+      }
+    } catch (e) { }
+  }
+  function forgetDraft(key) {
+    pendingLogs.delete(key);
+    try { sessionStorage.removeItem(draftKey(key)); } catch (e) { }
+  }
   function logsSignature() {
     try {
       return JSON.stringify({
@@ -453,7 +544,14 @@
     } catch (e) { return ''; }
   }
   function loadLogs() {
-    logsKey = videoKey();
+    const next = videoKey();
+    if (logsKey && logsKey !== next) undoStack = [];
+    logsKey = next;
+    logRevision++;
+    let draft = pendingLogs.get(next);
+    if (!draft) {
+      try { draft = JSON.parse(sessionStorage.getItem(draftKey(next))); } catch (e) { }
+    }
     const e = readLogsMap()[logsKey];
     logs = (e && Array.isArray(e.inOut) && Array.isArray(e.marks))
       ? { inOut: e.inOut, marks: e.marks } : { inOut: [], marks: [] };
@@ -462,6 +560,16 @@
     logs.inOut.sort((a, b) => (a.inTime != null ? a.inTime : 0) - (b.inTime != null ? b.inTime : 0));
     logsSavedAt = Number(e && e.savedAt) || 0;
     logsSig = logsSignature();
+    if (draft && Array.isArray(draft.logs?.marks) && Array.isArray(draft.logs?.inOut) &&
+        (draft.base === logsSavedAt || pendingLogs.has(next))) {
+      logsSavedAt = draft.base;
+      logs = draft.logs;
+      pendingLogs.set(next, draft);
+      if (!retrySaveTimer) retrySaveTimer = setTimeout(() => {
+        retrySaveTimer = null;
+        if (logsKey === next && pendingLogs.has(next)) saveLogs(false);
+      }, 1000);
+    }
     window.__mgp_logs = logs;
   }
   // 按时间码有序插入（标记按 time，片段按 inTime），保持列表始终按时间先后排列
@@ -474,9 +582,9 @@
   const UNDO_MAX = 80;
   let undoStack = [];
   function undoSnapshot() {
-    let titles = '';
-    try { titles = localStorage.getItem('mpp_titles') || ''; } catch (e) { }
-    return JSON.stringify({ marks: logs.marks, inOut: logs.inOut, titles: titles });
+    let title;
+    try { title = JSON.parse(localStorage.getItem('mpp_titles') || '{}')[logsKey]; } catch (e) { }
+    return JSON.stringify({ marks: logs.marks, inOut: logs.inOut, title: title || null });
   }
   function pushUndo(reason, force) {
     try {
@@ -516,9 +624,14 @@
       const d = JSON.parse(it.snap);
       logs.marks = Array.isArray(d.marks) ? d.marks : [];
       logs.inOut = Array.isArray(d.inOut) ? d.inOut : [];
-      if (d.titles) { try { localStorage.setItem('mpp_titles', d.titles); } catch (e) { } }
+      if (it.reason === '重命名') {
+        const titles = JSON.parse(localStorage.getItem('mpp_titles') || '{}');
+        if (d.title) titles[logsKey] = d.title;
+        else delete titles[logsKey];
+        localStorage.setItem('mpp_titles', JSON.stringify(titles));
+      }
       lastLogOutTime = null;
-      saveLogs();
+      if (!saveLogs()) return { ok: false, reason: '保存失败', depth: undoStack.length };
       return { ok: true, reason: it.reason || '', depth: undoStack.length };
     } catch (e) { return { ok: false, reason: '', depth: undoStack.length }; }
   }
@@ -530,64 +643,78 @@
     return r;
   }
 
-  function saveLogs() {
+  function saveLogs(retry = true) {
     window.__mgp_logs = logs;
-    // 记录内容有变化才推进 savedAt（纯存档不推进）
+    logRevision++;
+    const key = logsKey || videoKey();
     const sig = logsSignature();
-    // 别的标签页已经写入更新的版本、而本地这份没有改动：跟随最新，不覆盖（避免旧标签把删掉的记录写回来）
+    let stamp, createdAt;
     try {
-      const curEntry = readLogsMap()[logsKey || videoKey()];
-      if (curEntry && Number(curEntry.savedAt) > logsSavedAt && sig === logsSig) {
+      const map = readLogsMap(true);
+      const prev = map[key];
+      if (prev && (!Array.isArray(prev.inOut) || !Array.isArray(prev.marks))) throw new Error('Invalid log entry');
+      if ((Number(prev?.savedAt) || 0) !== logsSavedAt) {
+        if (sig !== logsSig) {
+          if (retry) preserveDraft(key);
+          mgpToast('其他页面已修改日志，本次修改未覆盖，请先导出', true);
+          return false;
+        }
         loadLogs();
-        return;
+        return true;
       }
-    } catch (e) { }
-    if (sig !== logsSig) { logsSig = sig; logsSavedAt = Date.now(); }
-    const stamp = logsSavedAt || Date.now();
-    try {
-      const map = readLogsMap();
-      // 存回「加载这份 logs 时的 key」：切换视频的瞬间也不会把 A 的记录写到 B 名下
-      // savedAt：这份记录最后被写过的时间。面板删除历史时会记「墓碑时间」，
-      // 只有比墓碑更新的记录才会被重新接受 —— 否则被关掉的旧标签页会在重新上报时把记录写回来
-      const prevEntry = map[logsKey || videoKey()] || {};
-      map[logsKey || videoKey()] = {
-        inOut: logs.inOut, marks: logs.marks, savedAt: stamp,
-        createdAt: Number(prevEntry.createdAt) || stamp   // 添加时间：第一次出现时记下，之后不动
-      };
-      localStorage.setItem(LOGS_KEY, JSON.stringify(map));
-    } catch (e) { }
+      stamp = sig !== logsSig ? Math.max(Date.now(), logsSavedAt + 1) : logsSavedAt || Date.now();
+      createdAt = Number(prev?.createdAt) || stamp;
+      if (!prev || sig !== logsSig || !prev.savedAt) {
+        map[key] = { inOut: logs.inOut, marks: logs.marks, savedAt: stamp, createdAt };
+        localStorage.setItem(LOGS_KEY, JSON.stringify(map));
+      }
+      logsSig = sig;
+      logsSavedAt = stamp;
+      if (pendingLogs.has(key)) forgetDraft(key);
+    } catch (err) {
+      if (retry) preserveDraft(key);
+      setTimeout(() => mgpToast('日志未保存，请先导出并检查网站存储空间', true), 0);
+      return false;
+    }
+    if (key !== videoKey()) return true;
     // 标题索引：供面板「历史」列出所有有标记记录的视频（标题 + 链接）
     // 面板重命名过的标题（custom 标记）在保存记录时保留，不被网页 <title> 覆盖
     let titleTxt = '';
     try {
       const titles = JSON.parse(localStorage.getItem('mpp_titles') || '{}') || {};
-      const cur = titles[videoKey()];
-      const userT = autoTitle();
-      const autoGrp = autoGroup();
+      const cur = titles[key];
+      const info = autoTitleInfo();
+      const userT = info?.title || '';
+      const autoGrp = info?.group || '';
       if (cur && cur.custom === true) {
         titleTxt = cur.title || userT || pageTitle();
-        titles[videoKey()] = { title: titleTxt, url: location.href, custom: true,
+        titles[key] = { title: titleTxt, url: location.href, custom: true,
           group: cur.group || autoGrp || '' };
       } else {
         titleTxt = userT || pageTitle();
-        titles[videoKey()] = { title: titleTxt, url: location.href, group: autoGrp || (cur && cur.group) || '' };
+        titles[key] = { title: titleTxt, url: location.href, group: autoGrp || (cur && cur.group) || '' };
       }
-      localStorage.setItem('mpp_titles', JSON.stringify(titles));
-    } catch (e) { }
+      if (cur?.title !== titles[key].title || cur?.group !== titles[key].group || cur?.url !== location.href)
+        localStorage.setItem('mpp_titles', JSON.stringify(titles));
+    } catch (e) {
+      setTimeout(() => mgpToast('日志已保存，标题索引写入失败', true), 0);
+      titleTxt = autoTitle() || pageTitle();
+    }
     // 全局历史索引：跨网站汇总（经 content 脚本桥接写入扩展存储）
     try {
       window.postMessage({
         __mgp: 'history',
-        key: videoKey(),
+        key: key,
         title: titleTxt,
         group: autoGroup() || groupFromAutoTitle(titleTxt),
         url: location.href,
         marks: logs.marks.length,
         inOut: logs.inOut.length,
         savedAt: stamp,
-        createdAt: Number((readLogsMap()[logsKey || videoKey()] || {}).createdAt) || stamp
+        createdAt
       }, '*');
     } catch (e) { }
+    return true;
   }
   loadLogs();
   // fps 可选：直播模式按固定 25fps 折算帧号（与视频自身帧率无关）
@@ -932,7 +1059,7 @@
   </button>
 </div>
 `;
-  let shadow, wrapper, video, videoContainer,
+  let shadow, wrapper, videoContainer,
       recMediaRecorder, recChunks, recCanvas, recCtx, recStream, recRaf,
       toastTimer, stateTimer;
   let recPaintRaf = 0;           // 退回 rAF 绘制循环的 id（不支持 rVFC 的浏览器）
@@ -1047,7 +1174,10 @@
     if (h.config.liveMaxLatencyDuration !== Infinity) h.config.liveMaxLatencyDuration = Infinity;
   }
   // 轮询：覆盖 hls 实例延迟出现与清晰度切换重建（window.hhls 被替换）
-  setInterval(applyLiveConfig, 500);
+  if (/(^|\.)mgtv\.com$/i.test(location.hostname)) {
+    applyLiveConfig();
+    setInterval(applyLiveConfig, 2000);
+  }
   function seekableRange() {
     if (!video || !video.seekable || video.seekable.length === 0) return null;
     return { start: video.seekable.start(0), end: video.seekable.end(video.seekable.length - 1) };
@@ -1089,13 +1219,33 @@
   // 持续校准帧率：掉帧会让单帧间隔翻倍，取滑动窗口中位数抗噪；
   // 非整数帧率（23.976 / 29.97 / 59.94）四舍五入到整数（24 / 30 / 60），
   // 不再归整到 5 的倍数（否则 24fps 会被误判为 25fps 导致时间码逐帧漂移）
+  let frameGeneration = 0, videoEvents;
+  function resetFrameTracking() {
+    bumpJumpToken();
+    frameGeneration++;
+    lastFrameMediaTime = lastFrameInfo = null;
+    frameLag = 0;
+    frameBasisExact = false;
+    ptsOffset = 0;
+    ptsOffsetVerified = false;
+    ptsHist.length = dqSamples.length = lagHist.length = 0;
+    FPS = window.__mgpFps = 25;
+    lastTCFrame = -1;
+    if (video) detectFrameRate(video);
+  }
   function detectFrameRate(v) {
+    const generation = frameGeneration;
     if (!v.requestVideoFrameCallback) return;
     let lastMedia = 0;
     const intervals = [];
     function cb(now, meta) {
-      if (v !== video) return;   // 换集/移除后终止
+      if (v !== video || generation !== frameGeneration) return;
       const mt = meta.mediaTime;
+      // 暂停跳转期间，上一落点的延迟回调也不能污染时间码显示。
+      if (mt != null && v.paused && Math.abs(mt - ptsOffset - v.currentTime) > 8 / FPS) {
+        v.requestVideoFrameCallback(cb);
+        return;
+      }
       if (mt != null) {
         lastFrameMediaTime = mt;
         // expectedDisplayTime：该帧预计上屏时刻（与 performance.now() 同时基）；
@@ -1115,12 +1265,12 @@
               if (med > 4 && med < 40) displayQuantum = med;
             }
           }
-          lastFrameInfo = { mediaTime: mt, presentedAt: shown, presentedFrames: meta.presentedFrames == null ? null : meta.presentedFrames };
+          lastFrameInfo = { mediaTime: mt, presentedAt: shown, submittedAt: meta.presentationTime ?? now, presentedFrames: meta.presentedFrames ?? null };
         }
         notePtsOffset();
         noteFrameLagFromMeta(meta, shown, (typeof performance !== 'undefined' ? performance.now() : now));
       }
-      if (mt != null && lastMedia > 0) {
+      if (!v.seeking && !v.paused && mt != null && lastMedia > 0) {
         const iv = mt - lastMedia;
         if (iv > 0.001 && iv < 0.2) {
           intervals.push(iv);
@@ -1128,14 +1278,14 @@
           const sorted = intervals.slice().sort((a, b) => a - b);
           const m = sorted[Math.floor(sorted.length / 2)];
           const detected = Math.round(1 / m);
-          if (detected >= 20 && detected <= 120 && detected !== FPS) {
+          if (intervals.length >= 3 && detected >= 20 && detected <= 120 && detected !== FPS) {
             FPS = detected; lastTCFrame = -1;
             // 暴露校准帧率：日志导入按同一帧率换算时间码（避免导出/导入帧率不一致导致定位错位）
             window.__mgpFps = FPS;
           }
         }
       }
-      lastMedia = mt;
+      lastMedia = v.seeking || v.paused ? 0 : mt;
       v.requestVideoFrameCallback(cb);
     }
     v.requestVideoFrameCallback(cb);
@@ -1176,7 +1326,7 @@
   const ptsHist = [];
   function notePtsOffset() {
     if (ptsVerified()) return;
-    if (!video || video.seeking || lastFrameMediaTime == null) return;
+    if (!video || video.paused || video.seeking || lastFrameMediaTime == null) return;
     const F = FPS > 0 ? FPS : 25;
     const rate = video.playbackRate || 1;
     // 高倍速下播放头时钟明显滞后于画面，差值不可信
@@ -1192,33 +1342,12 @@
     if (ptsHist.filter(x => Math.abs(x - med) <= 1).length >= 3) ptsOffset = med / F;
   }
   function ptsVerified() { return ptsOffsetVerified; }
-  // 用「已核对过的 seek 落点」实测 PTS 偏移：落点那一帧的视频时间 = 目标帧，
-  // 它的 mediaTime 与目标帧时间的差就是偏移（最可信的测法）
-  // 用「暂停时的 seek 落点」精确实测首帧 PTS 偏移：
-  // 该帧的媒体时间 lastFrameMediaTime 与它的视频时间（= floor(currentTime*F)/F，也就是这一帧的起点）
-  // 之差就是偏移。currentTime 是播放器自己决定的位置（含它自己的吸附），所以这个测法与「跳转目标」
-  // 无关，不会把跳转偏差算进偏移里。
-  function measurePtsOffsetAtSeek() {
-    if (!video || !video.paused || video.seeking) return false;
-    if (lastFrameMediaTime == null || !isFinite(video.currentTime)) return false;
-    const F = FPS > 0 ? FPS : 25;
-    const frameStartV = Math.floor(video.currentTime * F + 1e-6) / F;
-    const off = lastFrameMediaTime - frameStartV;
-    if (!isFinite(off) || Math.abs(off) > 25 / F) return false;   // 超过 25 帧（1s）当作异常值不采用
-    if (!ptsOffsetVerified || Math.abs(off - ptsOffset) > 1e-6) {
-      ptsOffset = off;
-      ptsOffsetVerified = true;
-    }
-    return true;
-  }
-  function setPtsOffsetFrom(mediaTime, targetSec) {
-    const F = FPS > 0 ? FPS : 25;
-    const want = Math.floor(targetSec * F + 1e-6) / F;
-    const fr = Math.round((mediaTime - want) * F);
-      if (fr < -25 || fr > 25) return;   // 片源首帧 PTS 偏移可能到 1s 级别
-    if (ptsOffsetVerified && Math.abs(fr / F - ptsOffset) < 1e-6) return;
-    ptsOffset = fr / F;
-    ptsOffsetVerified = true;
+  // 在跳转前冻结参考偏移。用目标帧反推偏移会把误差本身视为校准量。
+  function seekReferenceOffset(F) {
+    if (ptsOffsetVerified) return ptsOffset;
+    if (ptsHist.length < 3) return 0;
+    const matching = ptsHist.filter(fr => Math.abs(fr - ptsOffset * F) < 0.5);
+    return matching.length >= 3 ? ptsOffset : 0;
   }
   // 暂停并落到指定帧（非直播模式）：截图 / 录制结束时用，
   // 保证「暂停帧 = 你看到的那一帧」。不改倍速、不做帧校正 seek（避免动到用户的播放状态）。
@@ -1349,13 +1478,13 @@
       const ct = video.currentTime;
       // 暂停时画面与播放头都停在原地，currentTime 就是那一帧的位置，可以作为上界；
       // 播放中 currentTime 是播放头时钟，高倍速/页面卡时会明显滞后于画面，不能拿来夹取
-      if (video.paused && ct > 0 && ct < t) t = ct;
+      if (video.paused && !ptsOffsetVerified && ct > 0 && ct < t) t = ct;
       // 停在视频最开头：第 0 帧必须显示 0（片源首帧 PTS 偏移还没测出来时同样成立），
       // 否则会看到「画面第 0 帧、时间码第 3 帧」
-      if (ct <= 1 / F) t = 0;
+      if (ct < 1 / F) t = 0;
       // 首帧 PTS 偏移还没测出来时（页面刚打开、刚开始播），视频开头 0.3s 内以播放头时钟为
       // 上界：这一段里时钟与画面必定同步（差不过几帧），足以挡住「开头整体偏 2~3 帧」
-      else if (ptsHist.length < 2 && ct < 0.3 && ct < t) t = ct;
+      else if (!ptsOffsetVerified && ptsHist.length < 2 && ct < 0.3 && ct < t) t = ct;
     }
     const dur = (video && video.duration && isFinite(video.duration)) ? video.duration : Infinity;
     // 上限压到「最后一帧」：位置走到 dur 时画面仍是最后一帧（否则时间码会多出一帧，
@@ -1366,8 +1495,7 @@
   // 跳转 + 自动校正：站点自己的播放器（芒果TV 等）会把 seek 吸附到更早的位置，
   // 表现为「点日志时间码跳过去，画面比记录的时间码早几帧」。做法是 seek 之后核对
   // **实际渲染帧**（rVFC 的 mediaTime）与目标帧的差，偏早就按实测误差补偿后再 seek 一次
-  // （最多两轮）。第一个目标取帧起点 + 极小 epsilon，补偿轮取「目标帧 + 误差 + 半帧」，
-  // 这样即使播放器固定往前吸附若干帧，也能落到目标帧上。
+  // 目标取帧内 45% 处，包含延迟复核在内最多尝试五次。
   // 用户操作优先：每次跳转分配新 token；点击 / 按键 / 滚轮都会作废进行中的跳转校正
   let jumpToken = 0;
   const bumpJumpToken = () => { jumpToken++; };
@@ -1385,7 +1513,20 @@
     // opts.cancelled：返回 true 时立即放弃（批量任务被 Esc 取消）
     const v = (opts && opts.video) || video;
     if (!v || t == null || !isFinite(t) || t < 0) return false;
+    if (v.readyState < 2 && !opts?.metadataWaited) {
+      let timer;
+      const resume = () => {
+        clearTimeout(timer);
+        v.removeEventListener('loadeddata', resume);
+        if (!stale() && v.readyState > 0 && !opts?.cancelled?.()) jumpAligned(t, { ...opts, noUndo: true, metadataWaited: true });
+        else if (opts?.onDone) opts.onDone(false);
+      };
+      v.addEventListener('loadeddata', resume, { once: true });
+      timer = setTimeout(resume, v.readyState === 1 ? 600 : 4000);
+      return true;
+    }
     const F = FPS > 0 ? FPS : 25;
+    const referenceOffset = seekReferenceOffset(F);
     const dur = (v.duration && isFinite(v.duration)) ? v.duration : 0;
     // 目标帧 = 时间码所指的那一帧：fmtTC 用 floor 判定帧号，跳转也必须落到同一帧
     let frameStart = Math.floor(t * F + 1e-6) / F;
@@ -1397,18 +1538,14 @@
     const isCancelled = () => { try { return !!(cancelled && cancelled()); } catch (e) { return false; } };
     let tries = 0, ended = false, finished = false, lateUsed = 0, lateSame = 0, shift = 0, seq = 0;
     const finish = () => { if (finished) return; finished = true; ended = true; if (done) { try { done(); } catch (e) { } } };
-    // 视频时间 → 媒体时间 currentTime：片源首帧 PTS 不一定为 0，加上实测偏移后首跳就能落准
+    // currentTime 已经是播放时间轴，PTS 偏移只用于比较回传帧。
     const toMedia = videoTime => {
-      let tt = videoTime + (ptsOffsetVerified ? ptsOffset : 0);
+      let tt = videoTime;
       if (dur > 0) tt = Math.min(tt, Math.max(0, dur - 0.5 / F));
       const lo = getSeekableStart();
       return Math.max(lo, tt);
     };
-    // 是否已有「本次 seek 之后上屏」的帧（防止大跨度跳转时拿旧帧 / 中间帧反解目标）
-    const frameFresh = wall => {
-      const fi = lastFrameInfo;
-      return !!(fi && fi.mediaTime != null && fi.presentedAt >= wall - 20);
-    };
+
     const seek = shiftSec => {
       if (ended) return;
       if (isCancelled() || stale()) { finish(); return; }
@@ -1419,28 +1556,31 @@
       const target = toMedia(frameStart + 0.45 / F + (shiftSec || 0));
       const seekAt = Date.now();
       const wall = (typeof performance !== 'undefined' ? performance.now() : Date.now());
-      let settled = false, fallback = 0, lateTimer = 0, notSeekingAt = 0, freshMT = null, seekedSeen = false;
+
+      let settled = false, fallback = 0, lateTimer = 0, notSeekingAt = 0, seekedSeen = false;
       if (pauseAfter) { try { v.pause(); resetSpeed(); } catch (e) { } }
       const cleanup = () => {
         try { v.removeEventListener('seeked', onSeeked); } catch (e) { }
         clearTimeout(fallback); clearTimeout(lateTimer);
       };
-      // 本次 seek 的「新帧」：全局 rVFC 最新（含站点之后的异步校正）最准；没有再用本次回调带回的值
       const freshMedia = () => {
-        if (frameFresh(wall)) return lastFrameMediaTime;
-        if (freshMT != null) return freshMT;
-        return null;
+        const fi = lastFrameInfo;
+        if (!fi || fi.submittedAt < wall || !Number.isFinite(fi.mediaTime)) return null;
+        // 解码器可能先交回上次播放的帧，不能用它反向修正本次跳转。
+        return Math.abs(fi.mediaTime - referenceOffset - target) <= 8 / F ? fi.mediaTime : null;
       };
       const lateCheck = () => {
         if (ended) return;
         if (isCancelled() || stale()) { finish(); return; }
         if (mySeq !== seq) return;
-        if (v.seeking) { lateTimer = setTimeout(lateCheck, 60); return; }
+        if (v.seeking) {
+          if (Date.now() - seekAt > 5000) { finish(); return; }
+          lateTimer = setTimeout(lateCheck, 60); return;
+        }
         const fm = freshMedia();
         if (fm == null) { finish(); return; }
         lastFrameMediaTime = fm;
-        measurePtsOffsetAtSeek();
-        const lf = Math.floor((fm - ptsOffset) * F + 1e-6);
+        const lf = Math.round((fm - referenceOffset) * F);
         if (lf === targetFrame) { finish(); return; }
         // 站点播放器常在我们核对完后异步校正一次 seek（把画面挪早一帧）：
         // 先用同一目标再落一次（一次性校正），仍偏再按实测帧差补偿（持续吸附）
@@ -1455,7 +1595,7 @@
       };
       const verify = () => {
         if (ended || settled) return;
-        if (isCancelled() || stale()) { finish(); return; }
+        if (isCancelled() || stale()) { cleanup(); finish(); return; }
         if (mySeq !== seq) return;
         if (Date.now() - seekAt > 15000) { cleanup(); finish(); return; }   // 整体兜底，避免卡死调用方
         if (v.seeking) { fallback = setTimeout(verify, 40); return; }       // 还在 seek：继续等
@@ -1463,7 +1603,13 @@
         if (fm == null) {
           if (!notSeekingAt) notSeekingAt = Date.now();
           if (Date.now() - notSeekingAt < 700) { fallback = setTimeout(verify, 30); return; }
-          cleanup(); finish(); return;   // 拿不到新帧：不猜、不动画面
+          cleanup();
+          if (pauseAfter && tries === 1 && v.requestVideoFrameCallback) {
+            // 首次解码可能只显示起始帧。在同一帧内微调，触发一次新的解码。
+            seek(0.1 / F);
+            return;
+          }
+          finish(); return;
         }
         settled = true;
         cleanup();
@@ -1475,9 +1621,7 @@
           return;
         }
         lastFrameMediaTime = fm;
-        measurePtsOffsetAtSeek();
-        const mt = fm - ptsOffset;
-        const landedFrame = Math.floor(mt * F + 1e-6);
+        const landedFrame = Math.round((fm - referenceOffset) * F);
         if (landedFrame !== targetFrame) {
           if (tries < 5) {
             // 直接用「目标帧 − 落点帧」修正，不再混用媒体时间与视频时间的吸附量
@@ -1490,7 +1634,8 @@
         }
         // 只有真的落在目标帧上，才用这次落点校准「首帧 PTS 偏移」
         frameBasisExact = true;
-        setPtsOffsetFrom(fm, frameStart);
+        ptsOffset = fm - targetFrame / F;
+        ptsOffsetVerified = true;
         // 落点正确后再短等一拍复核（站点可能随后异步校正，把画面挪早一帧）
         if (lateUsed < 4 && tries < 5) {
           lateUsed++;
@@ -1501,19 +1646,13 @@
       };
       const onSeeked = () => {
         seekedSeen = true;
-        if (ended) return;
-        // seeked 后还要等新的一帧真正渲染出来，rVFC 是最可靠的信号
-        if (typeof v.requestVideoFrameCallback === 'function') {
-          try {
-            v.requestVideoFrameCallback((now, meta) => {
-              if (meta && meta.mediaTime != null) freshMT = meta.mediaTime;
-              setTimeout(verify, 20);
-            });
-          } catch (e) { setTimeout(verify, 120); }
-        } else setTimeout(verify, 120);
+        clearTimeout(fallback);
+        fallback = setTimeout(verify, 20);
       };
       try {
         v.addEventListener('seeked', onSeeked);
+        lastFrameInfo = lastFrameMediaTime = null;
+        frameBasisExact = false;
         v.currentTime = target;
       } catch (e) {
         cleanup();
@@ -1523,7 +1662,7 @@
       // 兜底：seeked 没派发 / 派发过慢时轮询（大跨度跳转本身可能需要 >1s，不能提前核对旧帧）
       const fallbackPoll = () => {
         if (ended || settled || mySeq !== seq) return;
-        if (isCancelled() || stale()) { finish(); return; }
+        if (isCancelled() || stale()) { cleanup(); finish(); return; }
         if (Date.now() - seekAt > 15000) { cleanup(); finish(); return; }
         if (!seekedSeen && Date.now() - seekAt < ((opts && opts.verifyMs) || 1500)) {
           fallback = setTimeout(fallbackPoll, 80);
@@ -1554,11 +1693,9 @@
     if (!recordingInternal) {
       state.inPoint = null; state.outPoint = null; state.markTime = null; state.tcMode = 'live';
     }
-    lastFrameMediaTime = null;   // 换 video 后清除旧渲染帧时间
-    lastFrameInfo = null;
-    frameLag = 0; frameBasisExact = false;
-    ptsOffset = 0; ptsOffsetVerified = false; ptsHist.length = 0;   // 换集后重测新片源
-    dqSamples.length = 0;
+    resetFrameTracking();
+    videoEvents = new AbortController();
+    const listenerOpts = { signal: videoEvents.signal };
     loadState();
     // 上次起录若有崩溃面包屑：切保守模式并提示（见 checkRecCrashMark）
     try { checkRecCrashMark(); } catch (e) { }
@@ -1574,13 +1711,13 @@
       ds.textContent = '.mgp-rec-border{outline:12px solid #e74c3c!important;outline-offset:-6px;animation:mpp-rec-pulse .8s ease-in-out infinite}@keyframes mpp-rec-pulse{0%,100%{outline-color:#e74c3c}50%{outline-color:#ff2222}}';
       document.head.appendChild(ds);
     }
-    detectFrameRate(video);
+
     // 倍速变了，回调滞后帧数也变（滞后按帧计），重新测
-    video.addEventListener('ratechange', () => { frameLag = 0; frameBasisExact = false; });
+    video.addEventListener('ratechange', () => { frameLag = 0; frameBasisExact = false; }, listenerOpts);
     // 任何 seek（含站点自己的进度条）之后：画面就是刚刚呈现的那一帧，回调随后上报的就是它，
     // 所以「回调滞后」归零、按精确值读数 —— 否则会把高倍速时测到的滞后带到 1x 的新位置上，
     // 时间码凭空多出几帧（视频开头显示第 3 帧的另一种成因）
-    video.addEventListener('seeked', () => { frameLag = 0; frameBasisExact = true; });
+    video.addEventListener('seeked', () => { frameLag = 0; frameBasisExact = true; }, listenerOpts);
     // 同一个页面里换了视频（百度网盘切换文件、站点换集）：key 变了立刻重载记录，
     // 否则新视频会沿用上一个视频的记录（表现为「日志混在一起」）
     let lastVkey = '';
@@ -1594,7 +1731,11 @@
     };
     lastVkey = videoKey();
     ['loadstart', 'emptied', 'loadedmetadata'].forEach(ev => {
-      video.addEventListener(ev, () => { try { syncVideoKey(); } catch (e) { } });
+      video.addEventListener(ev, () => {
+        if (ev === 'loadstart') { resetFrameTracking(); applyLiveConfig(); }
+        if (syncVideoKey() || ev === 'loadedmetadata') refreshEpisodeTitle();
+        if (ev === 'loadedmetadata') applyHashSeek(video);
+      }, listenerOpts);
     });
     window.__mgpSyncVideoKey = syncVideoKey;
     // 标注窗口打开期间：任何来源的 play()（站点控件 / 键盘 / 自动播放）都立刻暂停
@@ -1603,11 +1744,11 @@
     video.addEventListener('pause', () => {
       try { resetSpeed(); } catch (e) { }   // 任何方式暂停都回到 1 倍速
       try { updateTC(); } catch (e) { }      // 顺手刷新顶部倍速标签（暂停时没有新帧回调）
-    });
+    }, listenerOpts);
     ['play', 'playing'].forEach(ev => {
       video.addEventListener(ev, () => {
         if (annHost && video && !video.paused) { try { video.pause(); } catch (e) { } }
-      });
+      }, listenerOpts);
     });
     video.addEventListener('ended', onVideoEnded);
     bindEvents();
@@ -3040,7 +3181,7 @@
     setTimeout(async () => {
       recSilentDiscard = false;
       if (!video) { recRetryStage = 0; recWebmForced = false; return; }
-      try { await jumpAligned(startT, { noUndo: true }); } catch (e) { }
+      try { await seekAndSettle(startT); } catch (e) { }
       recRetrying = true;
       try { await toggleRecording(); } catch (e) { }
       recRetrying = false;
@@ -3618,7 +3759,7 @@
         title: titleForLog()
       }, u => u.inTime != null ? u.inTime : 0);
       lastLogOutTime = outTime;
-      saveLogs();
+      if (!saveLogs()) return false;
     }
     const dur = state.outPoint - state.inPoint, sec = Math.round(dur*2)/2;
     // 不自动复制片段时长（避免覆盖用户剪贴板）
@@ -3895,6 +4036,9 @@
     // 注意：批量任务不随控制栏重建而取消——播放器换元素会触发 inject（重建控制栏），
     // 若在此取消整批，批量录制会「提前结束」；取消只由 Esc / 面板触发，重建后
     // 后续片段照常继续（inject 会更新 video 引用）
+    videoEvents?.abort();
+    frameGeneration++;
+    bumpJumpToken();
     if (video) video.removeEventListener('ended', onVideoEnded);
     if (videoContainer) {
       videoContainer.removeEventListener('mousemove', onBarHover);
@@ -3923,7 +4067,7 @@
     loadLogs();
     syncDanmuBlock();
     const on = barActive();
-    if (window.__mgp_video) applyHashSeek(window.__mgp_video);
+
     if (on && window.__mgp_video) {
       // 换集后旧容器可能被整体重建：wrapper 虽存在但已脱离 DOM（isConnected=false）时同样需要重建
       if (!wrapper || !wrapper.isConnected || video !== window.__mgp_video) inject(window.__mgp_video);
@@ -3933,6 +4077,7 @@
         else { try { window.MPGLut.rebind(window.__mgp_video); } catch (e) { } }
       }
     } else if (!on && wrapper) remove();
+    if (window.__mgp_video) applyHashSeek(window.__mgp_video);
   }
   function mark() {
     if (!video || recordingInternal) return;
@@ -3942,7 +4087,7 @@
     state.tcMode = 'mk'; saveState();
     pushUndo('打标记');
     insertSorted(logs.marks, { time: t, tc: recTC(t), url: location.href, title: titleForLog() }, m => m.time != null ? m.time : 0);
-    saveLogs();
+    if (!saveLogs()) return false;
     // 不自动复制时间码（避免覆盖用户剪贴板；需要时点击控制栏时间码或面板记录行复制）
     mgpToast('已标记 ( ' + fmtTC(t) + ' )', true);
     clearTimeout(stateTimer);
@@ -5325,6 +5470,7 @@
     try {
       if (d.key === (logsKey || videoKey())) { undoStack = []; }   // 已删除：旧撤销快照不能再恢复回来
       const map = readLogsMap();
+      if (!Number.isFinite(d.savedAt) || Number(map[d.key]?.savedAt) > d.savedAt) return;
       if (d.key in map) { delete map[d.key]; localStorage.setItem(LOGS_KEY, JSON.stringify(map)); }
       const titles = JSON.parse(localStorage.getItem('mpp_titles') || '{}') || {};
       if (d.key in titles) { delete titles[d.key]; localStorage.setItem('mpp_titles', JSON.stringify(titles)); }
@@ -5344,7 +5490,7 @@
     try {
       undoStack = [];
       lastLogOutTime = null;
-      loadLogs();
+      if (pendingLogs.has(logsKey)) return;
       syncBar();
     } catch (err) { }
   });
@@ -5356,6 +5502,9 @@
     const k = videoKey();
     if (k !== lastUrlKey) {
       lastUrlKey = k;
+      undoStack = [];
+      resetFrameTracking();
+      refreshEpisodeTitle();
       if (!recordingInternal) {
         state.inPoint = null; state.outPoint = null; state.markTime = null; state.tcMode = 'live';
       }
@@ -5363,11 +5512,11 @@
       lastLogOutTime = null;
       hashSeekDone = false;
       // 清理旧分集的 #mpp= hash：防止用旧分集定位参数误 seek 新分集
-      if (location.hash) {
+      if (/^#mpp=/.test(location.hash)) {
         try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { }
       }
       loadState();
-      loadLogs();
+
       syncBar();
       // 换集后播放器容器可能被重建：待播放器就位后再校准一次控制栏
       clearTimeout(resyncTimer);
@@ -5390,10 +5539,13 @@
       };
     });
     window.addEventListener('popstate', onUrlChange);
+    window.addEventListener('hashchange', onUrlChange);
+    const titleNode = document.querySelector('title');
+    if (titleNode) new MutationObserver(refreshEpisodeTitle).observe(titleNode, { childList: true, characterData: true, subtree: true });
   } catch (e) { }
   // ─── Hash seek: links like #mpp=123.4 seek once on page open ──
   function applyHashSeek(v) {
-    if (hashSeekDone || !v) return;
+    if (hashSeekDone || !v || v.readyState === 0) return;
     if (rtOn()) { hashSeekDone = true; return; }   // 直播模式：不按链接时间码跳转
     hashSeekDone = true;
     try {
@@ -5744,7 +5896,7 @@
     else return false;
     pushUndo('修改颜色');
     setMarkColorsOn(logs.marks[at], list);
-    saveLogs();
+    if (!saveLogs()) return false;
     const names = markColorsOf(logs.marks[at]).map(c => {
       const k = Object.keys(MARK_COLORS).find(k => MARK_COLORS[k] === c);
       return k ? MARK_COLOR_NAMES[k] : '自定义色';
@@ -5759,6 +5911,9 @@
     getRealtime() { return rtOn(); },
     setRealtime(on) { return setRtTime(on); },
     getLogs() { return JSON.parse(JSON.stringify(logs)); },
+    logVersion() { return logSession + ':' + logRevision; },
+    discardDrafts,
+    hasUnsavedLogs() { return pendingLogs.has(logsKey); },
     getAutoTitle() { try { return autoTitle(); } catch (e) { return ''; } },
     getAutoGroup() { try { return autoGroup(); } catch (e) { return ''; } },
     jumpTo(t) {
@@ -5786,7 +5941,7 @@
           if (i >= 0 && i < logs.marks.length) { logs.marks.splice(i, 1); removed++; }
         });
       }
-      saveLogs();
+      if (!saveLogs()) return 0;
       try { mgpToast('已清除 ' + removed + ' 条记录', true); } catch (e) { }
       return removed;
     },
@@ -5818,7 +5973,7 @@
         }, x => x.inTime != null ? x.inTime : 0);
         added++;
       });
-      if (added) saveLogs();
+      if (added) { if (!saveLogs()) return 0; }
       else undoStack.pop();   // 一条都没新增：不要留下空快照
       return added;
     },
@@ -5836,7 +5991,7 @@
       pushUndo('修改备注');
       if (note === undefined || note === null || String(note).trim() === '') delete arr[at].note;
       else arr[at].note = String(note);
-      saveLogs();
+      if (!saveLogs()) return false;
       return true;
     },
     // v2.0 标题重命名：写入 mpp_titles（custom 标记），并同步更新已有记录的标题字段
@@ -5850,13 +6005,16 @@
         const cur = titles[key];
         if (cur) { delete cur.custom; cur.title = autoTitle() || pageTitle(); cur.group = autoGroup() || cur.group || ''; }
         localStorage.setItem('mpp_titles', JSON.stringify(titles));
+        const restored = autoTitle() || pageTitle();
+        for (const row of [...logs.marks, ...logs.inOut]) row.title = restored;
+        if (!saveLogs()) return false;
       } else {
         const prevT = titles[key] || {};
         titles[key] = { title: clean, url: location.href, custom: true, group: autoGroup() || prevT.group || '' };
         localStorage.setItem('mpp_titles', JSON.stringify(titles));
         logs.marks.forEach(m => { m.title = clean; });
         logs.inOut.forEach(u => { u.title = clean; });
-        saveLogs();
+        if (!saveLogs()) return false;
       }
       return true;
     },
@@ -5875,7 +6033,11 @@
         localStorage.removeItem(LOGS_KEY);
         localStorage.removeItem(STORAGE_KEY);
         localStorage.removeItem('mpp_titles');
+        discardDrafts();
+        logsSavedAt = 0;
         logs = { inOut: [], marks: [] };
+        logsSig = logsSignature();
+        logRevision++;
         lastLogOutTime = null;
         state.inPoint = null; state.outPoint = null; state.markTime = null;
         window.__mgp_logs = logs;
@@ -5949,7 +6111,7 @@
       // 时间码变化后按时间重新排序，保持列表先后顺序一致
       if (type === 'io') logs.inOut.sort((a, b) => (a.inTime != null ? a.inTime : 0) - (b.inTime != null ? b.inTime : 0));
       else logs.marks.sort((a, b) => (a.time != null ? a.time : 0) - (b.time != null ? b.time : 0));
-      saveLogs();
+      if (!saveLogs()) return false;
       try { mgpToast('已更新时间码 ( ' + fmtTC(t) + ' )'); } catch (e) { }
       return true;
     },

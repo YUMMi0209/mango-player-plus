@@ -16,7 +16,7 @@
   window.addEventListener('message', e => {
     if (e.source !== window) return;
     const d = e.data;
-    if (!d || !d.__mgp) return;
+    if (!d || !['history', 'lut', 'probeUrl', 'logWindow', 'settings'].includes(d.__mgp)) return;
     // 站点白名单校验（授权列表读扩展存储）
     chrome.storage.local.get('mpp_settings').then(({ mpp_settings }) => {
       const hosts = mpp_settings && Array.isArray(mpp_settings.activeHosts) ? mpp_settings.activeHosts : [];
@@ -36,11 +36,12 @@
           const map = (mpp_history && typeof mpp_history === 'object') ? mpp_history : {};
           const gone = (mpp_hist_gone && typeof mpp_hist_gone === 'object') ? mpp_hist_gone : {};
           const tGone = Number(gone[key] || 0);
+          if (Number(map[key]?.savedAt) > savedAt) return;
           if (marks + inOut > 0) {
             // 记录是「删除之前」写的：忽略这次上报，避免被关不掉的旧标签页写回
             if (tGone && savedAt <= tGone) {
               // 这条记录是删除之前写的：拒绝，并让页面把它从本地缓存里也清掉
-              try { window.postMessage({ __mgp: 'histRejected', key }, '*'); } catch (e) { }
+              try { window.postMessage({ __mgp: 'histRejected', key, savedAt }, '*'); } catch (e) { }
               return;
             }
             if (tGone && savedAt > tGone) delete gone[key];   // 删除之后又有新记录 → 解除墓碑
